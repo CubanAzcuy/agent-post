@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1c1a; --soft: #6b6862; --line: #e2dfd8; --accent: #1f5fbf; --new: #c2410c;
+    --quick: #1f5fbf; --deep: #6d3fc4; --reply: #1f7a4d; --done: #6b6862; --note: #8a6a12;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161513; --panel: #1f1e1b; --ink: #ecebe6; --soft: #a19d94; --line: #33312c; --accent: #7fb0ff; --new: #ff9a62;
+      --quick: #7fb0ff; --deep: #b99cff; --reply: #6fd3a0; --done: #a19d94; --note: #e0c060; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, "SF Pro Text", system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 24px 10px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  #live { color: var(--soft); font-size: 12px; }
+  #numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; padding: 0 24px 14px; }
+  .number { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .number b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .number span { color: var(--soft); font-size: 12px; }
+  main { display: grid; grid-template-columns: 230px 1fr; gap: 14px; padding: 0 24px 40px; align-items: start; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  aside, #mail { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  aside h2, #mail h2 { margin: 0; padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--soft); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--line); }
+  .agent { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .agent:last-child { border-bottom: 0; }
+  .agent:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .agent[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
+  .agent small { color: var(--soft); display: block; font-weight: 400; }
+  .count { align-self: center; min-width: 22px; text-align: center; border-radius: 11px; padding: 1px 7px; font-size: 12px; font-variant-numeric: tabular-nums; background: var(--line); color: var(--soft); }
+  .count.new { background: var(--new); color: #fff; }
+  .row { border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .head { display: grid; grid-template-columns: 54px 64px minmax(120px, 210px) 1fr auto; gap: 10px; align-items: baseline; width: 100%; padding: 8px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .head:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  .row.answer .head { padding-left: 34px; }
+  .id { color: var(--soft); font-variant-numeric: tabular-nums; }
+  .id.new { color: var(--new); font-weight: 700; }
+  .kind { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+  .kind.quick { color: var(--quick); } .kind.deep { color: var(--deep); } .kind.reply { color: var(--reply); } .kind.done { color: var(--done); } .kind.note { color: var(--note); }
+  .who { color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row.unread .subject { font-weight: 600; }
+  .meta { color: var(--soft); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  pre { margin: 0; padding: 10px 12px 14px 34px; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; border-top: 1px dashed var(--line); max-height: 60vh; overflow: auto; }
+  .empty { padding: 28px 12px; color: var(--soft); text-align: center; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+</style>
+</head>
+<body>
+<header><h1>Post</h1><span id="live">loading</span></header>
+<section id="numbers" aria-label="Totals"></section>
+<main>
+  <aside><h2>Inboxes</h2><div id="agents"></div></aside>
+  <section id="mail"><h2 id="title">All mail</h2><div id="rows"></div></section>
+</main>
+<script>
+let who = "", open = new Set(), bodies = new Map(), shown = "";
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function size(n) { return n == null ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
+function age(s) { return s >= 86400 ? Math.floor(s / 86400) + " d" : s >= 3600 ? Math.floor(s / 3600) + " h" : s >= 60 ? Math.floor(s / 60) + " min" : s + " s"; }
+
+function numbers(s) {
+  const box = document.getElementById("numbers"); box.replaceChildren();
+  const saved = s.sent > 0 ? Math.round(100 * (1 - s.stored / s.sent)) : 0;
+  for (const [value, label] of [[s.messages, "messages"], [s.unread, "unread"], [size(s.sent) || "0 B", "bodies as sent"],
+                                [size(s.stored) || "0 B", "bodies on disk" + (s.sent > 0 ? ", " + saved + " % less" : "")], [size(s.file), "whole file"]]) {
+    const n = el("div", "number"); n.append(el("b", "", String(value)), el("span", "", label)); box.append(n);
+  }
+}
+
+function agents(list) {
+  const box = document.getElementById("agents"); box.replaceChildren();
+  const all = el("button", "agent"); all.setAttribute("aria-pressed", String(who === "")); all.append(el("span", "", "Everyone"));
+  all.onclick = () => { who = ""; load(); }; box.append(all);
+  for (const a of list) {
+    const b = el("button", "agent"); b.setAttribute("aria-pressed", String(who === a.name));
+    const name = el("span", "", a.name); name.append(el("small", "", "seen " + age(a.seen) + " ago, " + a.total + " in all"));
+    b.append(name, el("span", "count" + (a.unread ? " new" : ""), String(a.unread)));
+    b.onclick = () => { who = a.name; load(); }; box.append(b);
+  }
+}
+
+// Threads: the newest thread first, and in it the first message, then its answers in order.
+function threads(list) {
+  const byId = new Map(list.map(m => [m.id, m]));
+  const top = m => { let x = m; while (x.re && byId.has(x.re)) x = byId.get(x.re); return x.id; };
+  const groups = new Map();
+  for (const m of list) { const t = top(m); if (!groups.has(t)) groups.set(t, []); groups.get(t).push(m); }
+  return [...groups.values()].map(g => g.sort((a, b) => a.id - b.id)).sort((a, b) => b[b.length - 1].id - a[a.length - 1].id);
+}
+
+async function toggle(m) {
+  if (open.has(m.id)) open.delete(m.id); else { open.add(m.id); if (m.key && !bodies.has(m.id)) bodies.set(m.id, await (await fetch("/api/body?id=" + m.id)).text()); }
+  load();
+}
+
+function rows(list) {
+  const box = document.getElementById("rows"); box.replaceChildren();
+  document.getElementById("title").textContent = who ? "Mail of " + who : "All mail";
+  if (!list.length) { box.append(el("div", "empty", "No mail yet. `post send NAME \"subject\"` puts the first one here.")); return; }
+  for (const group of threads(list)) {
+    group.forEach((m, i) => {
+      const row = el("div", "row" + (i ? " answer" : "") + (m.read ? "" : " unread"));
+      const head = el("button", "head"); head.setAttribute("aria-expanded", String(open.has(m.id)));
+      head.append(el("span", "id" + (m.read ? "" : " new"), "#" + m.id), el("span", "kind " + m.kind, m.kind), el("span", "who", m.from + " \u2192 " + m.to),
+                  el("span", "subject", m.subject), el("span", "meta", [m.read ? "read" : "unread", size(m.size), age(m.age) + " ago"].filter(Boolean).join("  \u00b7  ")));
+      head.onclick = () => toggle(m); row.append(head);
+      if (open.has(m.id)) row.append(el("pre", "", m.key ? (bodies.get(m.id) ?? "loading") : "(no body: the subject is the whole message)"));
+      box.append(row);
+    });
+  }
+}
+
+async function load() {
+  try {
+    const s = await (await fetch("/api/state?agent=" + encodeURIComponent(who))).json();
+    // Drawn again only when something changed, so that a body that is being read stays where it is.
+    const now = JSON.stringify([who, [...open], s.stats, s.agents.map(a => [a.name, a.unread, a.total]), s.messages.map(m => [m.id, m.read]), [...bodies.keys()]]);
+    if (now !== shown) { shown = now; numbers(s.stats); agents(s.agents); rows(s.messages); }
+    document.getElementById("live").textContent = "live, checked " + new Date().toLocaleTimeString();
+  } catch (e) { document.getElementById("live").textContent = "not reachable: is `post serve` still running?"; }
+}
+load(); setInterval(() => { if (!document.hidden) load(); }, 3000);
+</script>
+</body>
+</html>
