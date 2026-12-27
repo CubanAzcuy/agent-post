@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """post: a small, fast mailbox for AI sessions on one machine.
 
-One SQLite file. Every agent has a name and an inbox. A message is a short header and, if it has one, a body that is
+One SQLite file. Every agent has an inbox with an address: PROJECT/NAME@BRANCH, where the project and the branch may be left out.
+So `review` can be one inbox in each project, and `code` one on each branch. A message is a short header and, if it has one, a body that is
 stored once by its hash and compressed with a shared dictionary. Code is never copied: a message names it as
 git:REPO@COMMIT:PATH#FROM-TO and the reader fetches the lines.
 
@@ -22,6 +23,7 @@ KINDS = ["note", "quick", "deep", "reply", "done"]
 HASH_BYTES = 12
 DICT_MAX = 32768
 FTS_BODY_MAX = 8192
+GENERAL = "general"     # the project of an inbox that belongs to none: the owner's, for one
 DEFAULT_DB = os.path.expanduser("~/Documents/ai docs/agent-post/post.db")
 
 # What the first messages are compressed against, until `post train` makes a better one from real mail. The most useful words come last.
@@ -34,7 +36,8 @@ SEED = (
 ).encode()
 
 SCHEMA = """
-create table if not exists agents(id integer primary key, name text not null unique, made integer not null, seen integer not null);
+create table if not exists agents(id integer primary key, project text not null default 'general', branch text not null default '',
+    name text not null, made integer not null, seen integer not null, unique(project, branch, name));
 create table if not exists dicts(id integer primary key, data blob not null);
 create table if not exists blobs(h blob primary key, d integer, n integer not null, z blob not null) without rowid;
 create table if not exists msgs(id integer primary key, ts integer not null, src integer not null, dst integer not null,
@@ -64,6 +67,14 @@ def connect(path=None):
     db.execute("pragma journal_mode = delete")      # no files beside the one
     db.execute("pragma synchronous = normal")
     db.executescript(SCHEMA)
+    if "project" not in [r[1] for r in db.execute("pragma table_info(agents)")]:        # a file from before there were projects
+        db.executescript("""begin immediate;
+            alter table agents rename to agents_old;
+            create table agents(id integer primary key, project text not null default 'general', branch text not null default '',
+                name text not null, made integer not null, seen integer not null, unique(project, branch, name));
+            insert into agents(id, name, made, seen) select id, name, made, seen from agents_old;
+            drop table agents_old;
+            commit;""")
     if db.execute("select count(*) from dicts").fetchone()[0] == 0:
         db.execute("insert into dicts(id, data) values (1, ?)", (SEED,))
     return db
@@ -159,24 +170,79 @@ def read_git(ref):
 
 # ---- agents and messages
 
-def agent(db, name, make=True):
-    name = name.strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", name):
-        raise Fail("a name is 1 to 40 letters, digits, dots, dashes or underscores: " + repr(name))
-    row = db.execute("select id from agents where name = ?", (name,)).fetchone()
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
+BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}"
+ADDRESS = re.compile(r"(?:(%s)/)?(%s)(?:@(%s))?" % (NAME, NAME, BRANCH))
+
+
+def parse(text):
+    """PROJECT/NAME@BRANCH as (project, name, branch); what is left out is None."""
+    m = ADDRESS.fullmatch(text.strip())
+    if not m:
+        raise Fail("an address is NAME, PROJECT/NAME, NAME@BRANCH or PROJECT/NAME@BRANCH; a name is 1 to 40 letters, digits, dots, "
+                   "dashes or underscores: " + repr(text))
+    return m.groups()
+
+
+def checked(what, text, pattern):
+    if text and not re.fullmatch(pattern, text):
+        raise Fail("not a %s: %r" % (what, text))
+    return text
+
+
+def full(project, branch, name, home=GENERAL):
+    """The address as it is shown: without the project where that is the reader's own. `home` None shows it always."""
+    return ("" if project == home else project + "/") + name + ("@" + branch if branch else "")
+
+
+def home_of(args):
+    """The project and branch this call is made from: from the address in --as, else --project and --branch, else the environment."""
+    given = getattr(args, "me", None) or os.environ.get("POST_ID") or ""
+    project, name, branch = parse(given) if given else (None, None, None)
+    project = project or checked("project", getattr(args, "project", None) or os.environ.get("POST_PROJECT"), NAME) or GENERAL
+    branch = branch or checked("branch", getattr(args, "branch", None) or os.environ.get("POST_BRANCH"), BRANCH) or ""
+    return project, branch, name
+
+
+def find_agent(db, project, branch, name):
+    row = db.execute("select id from agents where project = ? and branch = ? and name = ?", (project, branch, name)).fetchone()
+    return row[0] if row else None
+
+
+def make_agent(db, project, branch, name):
     now = int(time.time())
-    if row:
-        return row[0]
-    if not make:
-        raise Fail("nobody is called " + name + ". `post who` lists the names.")
-    return db.execute("insert into agents(name, made, seen) values (?, ?, ?)", (name, now, now)).lastrowid
+    return find_agent(db, project, branch, name) or db.execute(
+        "insert into agents(project, branch, name, made, seen) values (?, ?, ?, ?, ?)", (project, branch, name, now, now)).lastrowid
+
+
+def resolve(db, text, home, make=False):
+    """The inbox an address names, as seen from `home` (project, branch). A part that is left out is looked for nearest first:
+    the sender's own branch, then no branch, then the only inbox of that name in the project, then the same outside any project."""
+    project, name, branch = parse(text)
+    places = [project] if project else [home[0]] + ([GENERAL] if home[0] != GENERAL else [])
+    for place in places:
+        tries = [branch] if branch is not None else ([home[1]] if place == home[0] and home[1] else []) + [""]
+        for b in tries:
+            aid = find_agent(db, place, b, name)
+            if aid:
+                return aid
+        if branch is None:
+            rows = db.execute("select id from agents where project = ? and name = ?", (place, name)).fetchall()
+            if len(rows) == 1:
+                return rows[0][0]
+            if len(rows) > 1:
+                break
+    if make:
+        return make_agent(db, places[0], branch or "", name)
+    near = [full(p, b, n, None) for p, b, n in db.execute("select project, branch, name from agents where name = ? order by project, branch", (name,))]
+    raise Fail("nobody is called %s in %s. %s" % (text, home[0], "There are: " + ", ".join(near) + "." if near else "`post who -a` lists every inbox."))
 
 
 def me(db, args):
-    name = getattr(args, "me", None) or os.environ.get("POST_ID")
+    project, branch, name = args.home = home_of(args)
     if not name:
         raise Fail("say who you are: --as NAME, or set POST_ID")
-    aid = agent(db, name)
+    aid = make_agent(db, project, branch, name)
     db.execute("update agents set seen = ? where id = ?", (int(time.time()), aid))
     return aid
 
@@ -209,22 +275,23 @@ def size(n):
     return "%dB" % n if n < 1024 else "%.1fK" % (n / 1024.0) if n < 1048576 else "%.1fM" % (n / 1048576.0)
 
 
-HEAD = """select m.id, m.ts, a.name, b.name, m.kind, m.re, m.read, m.subj, m.h, (select n from blobs where h = m.h)
+HEAD = """select m.id, m.ts, a.name, b.name, m.kind, m.re, m.read, m.subj, m.h, (select n from blobs where h = m.h),
+                 a.project, a.branch, b.project, b.branch
           from msgs m join agents a on a.id = m.src join agents b on b.id = m.dst """
 
 
-def header_line(r, now=None):
-    mid, ts, src, dst, kind, re_id, read, subj, h, n = r
+def header_line(r, now=None, home=GENERAL):
+    mid, ts, src, dst, kind, re_id, read, subj, h, n, sp, sb, dp, db_ = r
     mark = " " if read else "*"
     reply = " re#%d" % re_id if re_id else ""
-    return "%s#%d %s>%s %s%s %s %s | %s" % (mark, mid, src, dst, KINDS[kind], reply, age(ts, now), size(n), subj)
+    return "%s#%d %s>%s %s%s %s %s | %s" % (mark, mid, full(sp, sb, src, home), full(dp, db_, dst, home), KINDS[kind], reply, age(ts, now), size(n), subj)
 
 
 # ---- commands
 
 def cmd_send(db, a):
     src = me(db, a)
-    dst = agent(db, a.to, make=False) if not a.new else agent(db, a.to)
+    dst = resolve(db, a.to, a.home, make=a.new)
     if a.file:
         with open(a.file, "rb") as f:
             body = f.read()
@@ -236,7 +303,7 @@ def cmd_send(db, a):
     if a.re and db.execute("select 1 from msgs where id = ?", (a.re,)).fetchone() is None:
         raise Fail("there is no message #%d to answer" % a.re)
     mid = send(db, src, dst, kind, a.subject, body, a.re)
-    print("sent #%d to %s" % (mid, a.to))
+    print("sent #%d to %s" % (mid, full(*db.execute("select project, branch, name from agents where id = ?", (dst,)).fetchone(), a.home[0])))
 
 
 def cmd_inbox(db, a):
@@ -247,7 +314,7 @@ def cmd_inbox(db, a):
         print("nothing new" if not a.all else "nothing")
         return
     for r in reversed(rows):
-        print(header_line(r))
+        print(header_line(r, home=a.home[0]))
 
 
 def cmd_get(db, a):
@@ -255,7 +322,7 @@ def cmd_get(db, a):
     r = db.execute(HEAD + "where m.id = ?", (a.id,)).fetchone()
     if r is None:
         raise Fail("no message #%d" % a.id)
-    print(header_line(r))
+    print(header_line(r, home=a.home[0]))
     if r[8] is not None:
         print(lines_of(get_blob(db, r[8]).decode(errors="replace"), a.lines))
     if not a.peek:
@@ -277,7 +344,7 @@ def cmd_thread(db, a):
         wave = [x[0] for x in db.execute("select id from msgs where re in (%s) order by id" % ",".join("?" * len(wave)), wave)]
         ids += wave
     for r in db.execute(HEAD + "where m.id in (%s) order by m.id" % ",".join("?" * len(ids)), ids):
-        print(header_line(r))
+        print(header_line(r, home=a.home[0]))
 
 
 def cmd_put(db, a):
@@ -312,19 +379,37 @@ def fts_query(text):
 
 
 def cmd_find(db, a):
-    ids = [r[0] for r in db.execute("select rowid from words where words match ? order by rowid desc limit ?", (fts_query(" ".join(a.words)), a.n))]
-    if not ids:
-        print("nothing found")
+    home = home_of(a)[0]
+    ids = [r[0] for r in db.execute("select rowid from words where words match ? order by rowid desc limit ?", (fts_query(" ".join(a.words)), a.n * 20))]
+    scope, args = ("", []) if a.all or home == GENERAL else ("and (a.project = ? or b.project = ?) ", [home, home])
+    rows = db.execute(HEAD + "where m.id in (%s) %sorder by m.id desc limit ?" % (",".join("?" * len(ids)), scope), ids + args + [a.n]).fetchall() if ids else []
+    if not rows:
+        print("nothing found" + ("" if a.all or home == GENERAL else " in " + home + "; -a looks in every project"))
         return
-    for r in db.execute(HEAD + "where m.id in (%s) order by m.id desc" % ",".join("?" * len(ids)), ids):
-        print(header_line(r))
+    for r in rows:
+        print(header_line(r, home=home))
 
 
 def cmd_who(db, a):
-    now = time.time()
-    for name, seen, unread in db.execute("""select a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0)
-                                             from agents a order by a.seen desc"""):
-        print("%s  seen %s ago  %d unread" % (name, age(seen, now), unread))
+    now, home = time.time(), home_of(a)[0]
+    scope, args = ("", []) if a.all or home == GENERAL else ("where a.project in (?, ?) ", [home, GENERAL])
+    for project, branch, name, seen, unread in db.execute("""select a.project, a.branch, a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0)
+                                                              from agents a %sorder by a.project != ?, a.project, a.seen desc""" % scope, args + [home]):
+        print("%s  seen %s ago  %d unread" % (full(project, branch, name, home), age(seen, now), unread))
+
+
+def cmd_here(db, a):
+    """What to call yourself in the folder you are in: the project is the repository's name, whichever worktree this is."""
+    def git(*words):
+        r = subprocess.run(["git", "--no-optional-locks"] + list(words), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return r.stdout.decode().strip() if r.returncode == 0 else ""
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        raise Fail("this folder is in no git repository: choose a project name yourself, --project NAME")
+    project = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(os.path.dirname(common) if os.path.basename(common) == ".git" else re.sub(r"\.git$", "", common)))[:40].lstrip("-._") or GENERAL
+    branch = git("branch", "--show-current")
+    print("--project %s%s" % (project, " --branch " + branch if branch else ""))
+    print("or once for the session:  export POST_ID=%s/NAME%s" % (project, "@" + branch if branch else ""))
 
 
 def cmd_wait(db, a):
@@ -335,7 +420,7 @@ def cmd_wait(db, a):
         rows = db.execute(HEAD + "where m.dst = ? and m.read = 0 order by m.id", (aid,)).fetchall()
         if rows:
             for r in rows:
-                print(header_line(r))
+                print(header_line(r, home=a.home[0]))
             return
         if end and time.time() >= end:
             print("nothing new")
@@ -431,7 +516,9 @@ def cmd_serve(db, a):
 
 def parser():
     who = argparse.ArgumentParser(add_help=False)       # before or after the command
-    who.add_argument("--as", dest="me", metavar="NAME", default=argparse.SUPPRESS, help="who you are (or set POST_ID)")
+    who.add_argument("--as", dest="me", metavar="NAME", default=argparse.SUPPRESS, help="who you are: NAME or PROJECT/NAME@BRANCH (or set POST_ID)")
+    who.add_argument("--project", metavar="NAME", default=argparse.SUPPRESS, help="the project you work in (or set POST_PROJECT); without one: general")
+    who.add_argument("--branch", metavar="NAME", default=argparse.SUPPRESS, help="the branch you work on, if your inbox is for that branch only (or set POST_BRANCH)")
     p = argparse.ArgumentParser(prog="post", parents=[who], description="A small, fast mailbox for AI sessions on one machine.")
     subs = p.add_subparsers(dest="cmd", metavar="COMMAND")
     subs.required = True
@@ -443,7 +530,7 @@ def parser():
     s = S
 
     c = s.add_parser("send", help="send a message")
-    c.add_argument("to")
+    c.add_argument("to", help="NAME, or PROJECT/NAME@BRANCH for an inbox elsewhere")
     c.add_argument("subject", help="one line that says what it is about")
     c.add_argument("body", nargs="?", help="the rest; - reads it from standard input")
     c.add_argument("-f", "--file", help="take the body from a file")
@@ -479,10 +566,15 @@ def parser():
     c = s.add_parser("find", help="messages that have all these words")
     c.add_argument("words", nargs="+")
     c.add_argument("-n", type=int, default=10)
+    c.add_argument("-a", "--all", action="store_true", help="in every project")
     c.set_defaults(run=cmd_find)
 
-    c = s.add_parser("who", help="the inboxes there are")
+    c = s.add_parser("who", help="the inboxes of your project")
+    c.add_argument("-a", "--all", action="store_true", help="of every project")
     c.set_defaults(run=cmd_who)
+
+    c = s.add_parser("here", help="the project and branch of the folder you are in")
+    c.set_defaults(run=cmd_here)
 
     c = s.add_parser("wait", help="end when there is mail (run it in the background to be woken)")
     c.add_argument("--timeout", type=float, default=0, help="seconds; 0 waits for as long as it takes")
@@ -506,7 +598,7 @@ def parser():
     return p
 
 
-TAKES_A_VALUE = {"--as", "-f", "--file", "-k", "--kind", "-r", "--re", "-l", "--lines", "-n", "--timeout", "--every", "--days", "--port"}
+TAKES_A_VALUE = {"--as", "--project", "--branch", "-f", "--file", "-k", "--kind", "-r", "--re", "-l", "--lines", "-n", "--timeout", "--every", "--days", "--port"}
 
 
 def options_first(argv):
@@ -532,6 +624,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     a = parser().parse_args(options_first(argv))
     try:
+        a.home = home_of(a)
         db = connect()
         a.run(db, a)
     except Fail as e:

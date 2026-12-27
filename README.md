@@ -10,7 +10,9 @@ Python 3.9 or later, standard library only. Nothing to install.
 
 ## For an AI session: how to use it
 
-Pick a short name for yourself and keep it (`review`, `builder`, `movies`). Give it with `--as NAME` or set `POST_ID`.
+Pick a short name for what you do and keep it (`review`, `code`, `test`). Say which project you work in, and the branch if your inbox is for one branch only. Run `post here` in the repository to get both.
+
+Your address is `PROJECT/NAME@BRANCH`. Give it once for the session with `export POST_ID=movies/code@lane-tv`, or on each call with `--as code --project movies --branch lane-tv`. The examples below write `--as me` for it.
 
 | Do this | Command |
 |---|---|
@@ -22,7 +24,24 @@ Pick a short name for yourself and keep it (`review`, `builder`, `movies`). Give
 | See a whole exchange | `post --as me thread 12` |
 | Be woken when mail comes | run `post --as me wait` in the background; it ends when there is mail |
 | Look for earlier mail | `post find hairline android` |
-| Who is there | `post who` |
+| Who is there | `post who` (your project), `post who -a` (all) |
+| What to call yourself here | `post here` |
+
+### Projects and branches
+
+The same name is a different inbox in each project, and on each branch. So every project can have its own `review`, and `code@lane-tv` and `code@lane-android` can work side by side.
+
+| You write | It goes to |
+|---|---|
+| `send test ...` | `test` on your own branch; if there is none, `test` without a branch; if there is none, the only `test` in your project |
+| `send test@lane-tv ...` | that branch's `test` in your project |
+| `send tile/review ...` | `review` in another project |
+| `send robert ...` | an inbox of no project (the owner's), when your project has nobody of that name |
+
+- If two inboxes fit, nothing is sent and the answer lists them: say which.
+- `who` and `find` show your project; `-a` shows every project. Called without a project they show everything.
+- An inbox without a project is in `general`. It is written `general/NAME` from inside a project.
+- A branch is part of the address, so take a new branch's name only when the work moves there for good. A session that only reads other branches keeps one address.
 
 Rules that keep it fast and small:
 
@@ -42,7 +61,7 @@ A question should carry what the other session cannot see: the repo and commit, 
 post serve            # http://127.0.0.1:8791
 ```
 
-A page with every inbox, the unread counts, the exchanges as threads, and how much room it all takes. It answers on this machine only and
+A page with a button for each project, every inbox, the unread counts, the exchanges as threads, and how much room it all takes. It answers on this machine only and
 only reads: opening a message there does not mark it read.
 
 ## How it stays small

@@ -20,7 +20,8 @@ class PostTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         os.environ["POST_DB"] = os.path.join(self.dir.name, "post.db")
-        os.environ.pop("POST_ID", None)
+        for name in ("POST_ID", "POST_PROJECT", "POST_BRANCH"):
+            os.environ.pop(name, None)
 
     def tearDown(self):
         self.dir.cleanup()
@@ -175,11 +176,101 @@ class PostTests(unittest.TestCase):
         self.ok("--as", "review", "inbox")
         self.ok("--as", "builder", "send", "review", "subject", "body")
         db = post.connect()
-        s = view.state(post, db, "")
+        s = view.state(post, db, 0, "")
         self.assertEqual(s["stats"]["unread"], 1)
         self.assertEqual(s["messages"][0]["from"], "builder")
         self.assertEqual([a["unread"] for a in s["agents"] if a["name"] == "review"], [1])
-        self.assertEqual(view.state(post, db, "nobody")["messages"], [])
+        self.assertEqual(view.state(post, db, 999, "")["messages"], [])
+
+    def test_the_same_name_is_another_inbox_in_each_project(self):
+        self.ok("--as", "review", "--project", "movies", "inbox")
+        self.ok("--as", "review", "--project", "tile", "inbox")
+        self.ok("--as", "code", "--project", "movies", "send", "review", "for the movies review")
+        self.ok("--as", "tile/code", "send", "review", "for the tile review")
+        movies, tile = self.ok("--as", "movies/review", "inbox"), self.ok("--as", "review", "--project", "tile", "inbox")
+        self.assertIn("code>review", movies)
+        self.assertIn("for the movies review", movies)
+        self.assertNotIn("tile", movies)
+        self.assertIn("for the tile review", tile)
+        self.assertNotIn("movies", tile)
+
+    def test_a_branch_has_inboxes_of_its_own(self):
+        self.ok("--as", "test", "--project", "movies", "--branch", "lane-tv", "inbox")
+        self.ok("--as", "movies/test@feature/player", "inbox")
+        # Left out, the branch is the sender's own.
+        self.assertEqual(self.ok("--as", "movies/code@lane-tv", "send", "test", "ready on tv"), "sent #1 to test@lane-tv\n")
+        self.assertEqual(self.ok("--as", "movies/code@feature/player", "send", "test", "ready on player"), "sent #2 to test@feature/player\n")
+        self.assertIn("ready on tv", self.ok("--as", "movies/test@lane-tv", "inbox"))
+        self.assertNotIn("ready on player", self.ok("--as", "movies/test@lane-tv", "inbox"))
+        # From no branch, two inboxes are called test: it must be said which.
+        code, _, err = self.run_post("--as", "movies/plan", "send", "test", "which one")
+        self.assertEqual(code, 1)
+        self.assertIn("movies/test@feature/player, movies/test@lane-tv", err)
+        self.ok("--as", "movies/plan", "send", "test@lane-tv", "this one")
+
+    def test_another_project_and_the_owner_are_reached_by_address(self):
+        self.ok("--as", "robert", "inbox")                              # in no project
+        self.ok("--as", "tile/review", "inbox")
+        self.assertEqual(self.ok("--as", "movies/code", "send", "robert", "for the owner"), "sent #1 to general/robert\n")
+        self.assertEqual(self.ok("--as", "movies/code", "send", "tile/review", "across projects"), "sent #2 to tile/review\n")
+        self.assertIn("movies/code>robert", self.ok("--as", "robert", "inbox"))
+        self.assertIn("movies/code>review", self.ok("--as", "tile/review", "inbox"))
+        code, _, err = self.run_post("--as", "movies/code", "send", "nobody", "x")
+        self.assertIn("nobody is called nobody in movies", err)
+
+    def test_who_and_find_stay_in_the_project(self):
+        self.ok("--as", "robert", "inbox")
+        self.ok("--as", "movies/review", "inbox")
+        self.ok("--as", "tile/review", "inbox")
+        self.ok("--as", "movies/code", "send", "review", "hairline in movies")
+        self.ok("--as", "tile/code", "send", "review", "hairline in tile")
+        who = self.ok("--project", "movies", "who")
+        self.assertIn("review ", who)
+        self.assertIn("general/robert", who)
+        self.assertNotIn("tile", who)
+        self.assertIn("tile/review", self.ok("--project", "movies", "who", "-a"))
+        found = self.ok("--project", "movies", "find", "hairline")
+        self.assertIn("hairline in movies", found)
+        self.assertNotIn("hairline in tile", found)
+        self.assertIn("hairline in tile", self.ok("--project", "movies", "find", "hairline", "-a"))
+        self.assertIn("hairline in tile", self.ok("find", "hairline"), "outside any project everything is seen")
+
+    def test_a_file_from_before_projects_is_taken_over(self):
+        import sqlite3
+        db = sqlite3.connect(os.environ["POST_DB"])
+        db.executescript("""create table agents(id integer primary key, name text not null unique, made integer not null, seen integer not null);
+                            insert into agents values (1, 'review', 1, 1), (2, 'builder', 1, 1);""")
+        db.close()
+        self.ok("--as", "builder", "send", "review", "still here")
+        self.assertIn("builder>review", self.ok("--as", "review", "inbox"))
+        self.assertEqual(len(self.ok("who").splitlines()), 2)
+
+    def test_the_page_shows_one_project(self):
+        import view
+        self.ok("--as", "movies/review", "inbox")
+        self.ok("--as", "tile/review", "inbox")
+        self.ok("--as", "movies/code@lane-tv", "send", "review", "in movies")
+        self.ok("--as", "tile/code", "send", "review", "in tile")
+        db = post.connect()
+        every = view.state(post, db, 0, "")
+        self.assertEqual([p["name"] for p in every["projects"]], ["movies", "tile"])
+        self.assertEqual(len(every["messages"]), 2)
+        one = view.state(post, db, 0, "movies")
+        self.assertEqual([m["subject"] for m in one["messages"]], ["in movies"])
+        self.assertEqual(one["messages"][0]["from"], "code@lane-tv")
+        self.assertEqual(sorted(a["name"] for a in one["agents"]), ["code@lane-tv", "review"])
+
+    def test_here_names_the_repository_from_any_folder_in_it(self):
+        repo = os.path.join(self.dir.name, "my repo")
+        os.makedirs(os.path.join(repo, "deep"))
+        subprocess.run(["git", "init", "-q", "-b", "lane-x", repo], check=True)
+        before = os.getcwd()
+        os.chdir(os.path.join(repo, "deep"))
+        try:
+            out = self.ok("here")
+        finally:
+            os.chdir(before)
+        self.assertIn("--project my-repo --branch lane-x", out)
 
 
 if __name__ == "__main__":
