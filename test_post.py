@@ -247,6 +247,60 @@ class PostTests(unittest.TestCase):
             server.wait()
             server.stdout.close()
 
+    def test_the_owner_marks_read_and_answers_from_the_page(self):
+        self.ok("--as", "movies/lead", "send", "robert", "Which of the two?", "A or B", "-k", "quick", "--new")
+        self.ok("--as", "movies/lead", "send", "movies/review", "not for the owner", "--new")
+        import view
+        db = post.connect()
+        me = view.owner(post, db)
+        first, other = [r[0] for r in db.execute("select id from msgs order by id")]
+        self.assertFalse(view.mark_read(post, db, other), "only mail to the owner")
+        self.assertEqual(db.execute("select read from msgs where id = ?", (other,)).fetchone()[0], 0)
+        self.assertTrue(view.mark_read(post, db, first))
+        self.assertFalse(view.mark_read(post, db, first), "once")
+        new = view.answer(post, db, first, "Take B\nA costs twice as much.")
+        src, dst, re_id, subj = db.execute("select src, dst, re, subj from msgs where id = ?", (new,)).fetchone()
+        lead = db.execute("select id from agents where name = 'lead'").fetchone()[0]
+        self.assertEqual((src, dst, re_id, subj), (me, lead, first, "Take B"))
+        self.assertIn("A costs twice", self.ok("--as", "movies/lead", "get", str(new)))
+        short = view.answer(post, db, new, "ok")             # the owner's own message: the answer goes to the other side
+        self.assertEqual(db.execute("select dst, h from msgs where id = ?", (short,)).fetchone(), (lead, None))
+        for bad in ("", "   ", "x" * 8001):
+            with self.assertRaises(post.Fail):
+                view.answer(post, db, first, bad)
+        with self.assertRaises(post.Fail):
+            view.answer(post, db, 9999, "hello")
+        db.close()
+
+    def test_the_page_takes_only_json_from_this_machine(self):
+        import http.client
+        import socket
+        import sys
+        self.ok("--as", "movies/lead", "send", "robert", "For you", "--new")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        server = subprocess.Popen([sys.executable, os.path.join(HERE, "post"), "serve", "--port", str(port)], stdout=subprocess.PIPE)
+        try:
+            server.stdout.readline()
+
+            def status(path, body, kind="application/json", host=None):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("POST", path, body=body, headers={"Host": host or "127.0.0.1:%d" % port, "Content-Type": kind})
+                return c.getresponse().status
+            self.assertEqual(status("/api/read", '{"id":1}', host="evil.example"), 403)
+            self.assertEqual(status("/api/read", '{"id":1}', kind="text/plain"), 415, "a form on another page can send this kind")
+            self.assertEqual(status("/api/read", "{}"), 400)
+            self.assertEqual(status("/api/elsewhere", '{"id":1}'), 404)
+            self.assertEqual(status("/api/answer", '{"id":1,"text":""}'), 400)
+            self.assertEqual(status("/api/read", '{"id":1}'), 200)
+            self.assertEqual(status("/api/answer", '{"id":1,"text":"Thanks"}'), 201)
+        finally:
+            server.kill()
+            server.wait()
+            server.stdout.close()
+        self.assertIn("Thanks", self.ok("--as", "movies/lead", "inbox"))
+
     def test_train_makes_mail_smaller_and_keeps_it_readable(self):
         self.ok("--as", "review", "inbox")
         bodies = ["Review of commit %d on lane-input: no finding in Sources/SwiftMultiplatform/ui/ui/node/LayoutNode.swift, checked setModifier and diffSlots, case %d" % (i, i * 7)

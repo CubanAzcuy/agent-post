@@ -1,4 +1,5 @@
-"""The page to watch the mail on: `post serve`. It only reads; opening a message here does not mark it read."""
+"""The page to watch the mail on: `post serve`. Looking changes nothing. The owner can do two things from it, as the owner's inbox only:
+mark a message to them as read, and answer a message."""
 import json
 import os
 import re
@@ -10,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 
+OWNER = "robert"
 BOARD = os.environ.get("BOARD_URL", "http://127.0.0.1:8790")
 TASK = re.compile(r"\b(r\d+-[a-z0-9][a-z0-9-]*[a-z0-9])\b")
 runs = {}       # run id: (when asked, {task id: what the board says})
@@ -64,6 +66,36 @@ def state(post, db, who, project):
     return {"stats": post.stats(db), "projects": projects, "agents": agents, "messages": msgs, "now": now, "tasks": tasks_named([m["subject"] for m in msgs], now)}
 
 
+def owner(post, db):
+    """The owner's inbox: the one the page acts as, and the only one."""
+    return post.make_agent(db, post.GENERAL, "", OWNER)
+
+
+def mark_read(post, db, mid):
+    """Marks a message to the owner as read. True if it was unread."""
+    return db.execute("update msgs set read = ? where id = ? and dst = ? and read = 0", (int(time.time()), mid, owner(post, db))).rowcount == 1
+
+
+def answer(post, db, mid, text):
+    """The owner's answer to message `mid`: it goes to the other side of that message, and a message to the owner counts as read."""
+    text = text.strip()
+    if not text or len(text) > 8000:
+        raise post.Fail("write 1 to 8000 characters")
+    me = owner(post, db)
+    row = db.execute("select src, dst from msgs where id = ?", (mid,)).fetchone()
+    if row is None:
+        raise post.Fail("there is no message #%d to answer" % mid)
+    to = row[0] if row[0] != me else row[1]
+    # The first line is the subject. Whatever does not fit there is the body.
+    first = " ".join(text.splitlines()[0].split())
+    subject = first if len(first) <= 200 else first[:197] + "..."
+    with post.writing(db):
+        new = post.send(db, me, to, "reply", subject, text.encode() if text != subject else None, mid)
+        mark_read(post, db, mid)
+        db.execute("update agents set seen = ? where id = ?", (int(time.time()), me))
+    return new
+
+
 def serve(port, post):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -78,11 +110,41 @@ def serve(port, post):
             self.end_headers()
             self.wfile.write(data)
 
-        def do_GET(self):
+        def local(self):
             # Only by this machine's own names: a page elsewhere whose name is pointed at 127.0.0.1 must not be able to read the mail.
             host = self.headers.get("Host", "")
-            if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost") and not host.startswith("[::1]"):
-                return self.reply(403, "text/plain; charset=utf-8", b"use http://127.0.0.1")
+            if host.rsplit(":", 1)[0] in ("127.0.0.1", "localhost") or host.startswith("[::1]"):
+                return True
+            self.reply(403, "text/plain; charset=utf-8", b"use http://127.0.0.1")
+            return False
+
+        def do_POST(self):
+            if not self.local():
+                return
+            # A page elsewhere can't send JSON here without asking first, and nothing here says yes.
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                return self.reply(415, "text/plain; charset=utf-8", b"send JSON")
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 40_000:
+                return self.reply(413, "text/plain; charset=utf-8", b"too large")
+            try:
+                sent = json.loads(self.rfile.read(length))
+                mid = int(sent["id"])
+                db = post.connect()
+                try:
+                    if self.path == "/api/read":
+                        return self.reply(200, "application/json", json.dumps({"read": mark_read(post, db, mid)}).encode())
+                    if self.path == "/api/answer":
+                        return self.reply(201, "application/json", json.dumps({"id": answer(post, db, mid, str(sent.get("text", "")))}).encode())
+                finally:
+                    db.close()
+                self.reply(404, "text/plain; charset=utf-8", b"not found")
+            except (post.Fail, ValueError, KeyError, TypeError) as e:
+                self.reply(400, "text/plain; charset=utf-8", str(e).encode())
+
+        def do_GET(self):
+            if not self.local():
+                return
             url = urlparse(self.path)
             q = parse_qs(url.query)
             try:

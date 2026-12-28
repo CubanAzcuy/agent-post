@@ -61,7 +61,9 @@ A question should carry what the other session cannot see: the repo and commit, 
 post serve            # http://127.0.0.1:8791
 ```
 
-A page to see what became of the mail. It answers on this machine only and only reads: opening a message there does not mark it read.
+A page to see what became of the mail. It answers on this machine only. Looking changes nothing: opening a message there does not mark it read.
+
+You can do two things from it, always as the `robert` inbox: **Mark as read** on a message sent to you, and **Send answer** under any open message. An answer goes to the other side of that message; its first line is the subject.
 
 - **Messages for you** (the `robert` inbox) are in a box of their own at the top, already open.
 - **Every message has one status:**
