@@ -44,10 +44,11 @@ def state(post, db, who, project):
     projects = [{"name": p, "unread": u} for p, u in db.execute(
         """select a.project, (select count(*) from msgs m join agents x on x.id = m.dst where x.project = a.project and m.read = 0)
            from agents a group by a.project order by a.project""")]
-    agents = [{"id": i, "name": post.full(p, b, n, home), "project": p, "branch": b, "seen": now - s, "seenAt": s, "unread": u, "total": t, "oldest": o}
-              for i, p, b, n, s, u, t, o in db.execute(
+    agents = [{"id": i, "name": post.full(p, b, n, home), "project": p, "branch": b, "seen": now - s, "seenAt": s, "unread": u, "total": t, "oldest": o, "newest": w}
+              for i, p, b, n, s, u, t, o, w in db.execute(
         """select a.id, a.project, a.branch, a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0),
-                  (select count(*) from msgs where dst = a.id or src = a.id), (select min(ts) from msgs where dst = a.id and read = 0)
+                  (select count(*) from msgs where dst = a.id or src = a.id), (select min(ts) from msgs where dst = a.id and read = 0),
+                  (select max(ts) from msgs where dst = a.id and read = 0)
            from agents a %s order by a.project, a.name, a.branch"""
         % ("where a.project = ?" if project else ""), [project] if project else [])]
     where, args = [], []

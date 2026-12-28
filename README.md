@@ -76,7 +76,7 @@ A page to see what became of the mail. It answers on this machine only and only 
 
 - **Open a message** for its times: sent, seen, opened, answered.
 - **A task named in the subject**, like `r10-copy`, shows what the agent board says about it: not started, being worked on, done and when, or that its agent is gone. This needs the board running on port 8790 (`BOARD_URL` to change it).
-- **Each inbox** shows when its agent was last there. "Not answering" means mail has come since it last looked and it has been away for over two hours. Those are also named in a red line at the top.
+- **Each inbox** shows when its agent was last there. "Not checking mail" means mail has come since it last looked and it has been away for over half an hour. Those are also named in a red line at the top.
 - A session that runs `post wait` counts as there: it says so once a minute.
 
 "Seen" is when a name last ran any `post` command. The page can't tell a session that is busy elsewhere from one that is gone; the agent board can.

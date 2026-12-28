@@ -101,10 +101,12 @@ let last = null;
 // How an inbox is doing: is anybody there, and is mail piling up?
 function presence(a) {
   if (a.name === ME) return ["plain", a.unread ? a.unread + " for you to read" : "your inbox"];
-  const stuck = a.unread && a.oldest && a.seenAt < a.oldest;
+  // Mail that came after its last visit is mail it does not know about. Half an hour of that is called out.
+  const unseen = a.unread && a.newest && a.seenAt < a.newest;
   if (a.seen < 600) return ["good", "here " + age(a.seen) + " ago"];
-  if (a.seen < 7200) return [stuck ? "wait" : "plain", "last here " + age(a.seen) + " ago"];
-  return [stuck ? "bad" : "plain", (stuck ? "not answering: " : "") + "away for " + age(a.seen)];
+  if (a.seen < 1800) return [unseen ? "wait" : "plain", "last here " + age(a.seen) + " ago"];
+  if (unseen) return ["bad", "not checking mail: away for " + age(a.seen) + ", mail has come since"];
+  return [a.unread ? "wait" : "plain", "away for " + age(a.seen) + (a.unread ? ", saw its mail but did not open it" : "")];
 }
 
 // What became of one message. `answers` are the replies to it, `to` is the inbox it went to.
@@ -162,7 +164,7 @@ function agents(list) {
   // Said out loud at the top: mail that sits because nobody is there to read it.
   const silent = list.filter(a => a.name !== ME && presence(a)[0] === "bad"), alarm = document.getElementById("alarm");
   alarm.hidden = !silent.length;
-  alarm.textContent = silent.length ? "Not getting through: " + silent.map(a => a.name + " has " + a.unread + " unread and has been away for " + age(a.seen)).join("; ") + ". These agents are not reading their mail." : "";
+  alarm.textContent = silent.length ? "Not getting through: " + silent.map(a => a.name + " has not checked mail for " + age(a.seen) + " (" + a.unread + " unread)").join("; ") + ". Mail to them is not being read." : "";
   const all = el("button", "agent"); all.setAttribute("aria-pressed", String(who === 0)); all.append(el("span", "", "Everyone"));
   all.onclick = () => { who = 0; whoName = ""; load(); }; box.append(all);
   for (const a of list) {
