@@ -14,6 +14,7 @@
       --quick: #7fb0ff; --deep: #b99cff; --reply: #6fd3a0; --done: #a19d94; --note: #e0c060; }
   }
   * { box-sizing: border-box; }
+  .tasklink { display: inline-block; margin: 6px 12px 0; padding: 10px 0; color: var(--accent); font-weight: 600; }
   .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; padding: 4px 12px 12px; }
   .acts textarea { flex: 1 1 260px; min-height: 44px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
   .act { min-height: 44px; padding: 0 14px; font: inherit; font-weight: 600; color: var(--ink); background: var(--panel); border: 1px solid var(--soft); border-radius: 8px; cursor: pointer; }
@@ -101,6 +102,8 @@ function size(n) { return n == null ? "" : n < 1024 ? n + " B" : n < 1048576 ? (
 function age(s) { s = Math.max(0, s); return s >= 86400 ? Math.floor(s / 86400) + " d " + Math.floor(s % 86400 / 3600) + " h" : s >= 3600 ? Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min" : s >= 60 ? Math.floor(s / 60) + " min" : s + " s"; }
 function clock(t) { const d = new Date(t * 1000), today = new Date().toDateString() === d.toDateString();
   return (today ? "today " : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " ") + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); }
+// The board beside this page: behind the door it is one port lower, on this computer it is on 8790.
+const BOARD = location.protocol + "//" + location.hostname + ":" + (location.port === "8791" || !location.port ? 8790 : Number(location.port) - 1);
 const ME = "robert", ASKS = new Set(["quick", "deep"]), drafts = new Map();
 let last = null, wanted = new URLSearchParams(location.search).get("inbox") || "";
 
@@ -216,6 +219,7 @@ function oneRow(m, s, answer) {
     if (to) add("Seen in list", to.seenAt >= m.at ? "yes: " + m.to + " checked mail after it came, last at " + clock(to.seenAt) : "not yet: " + m.to + " last checked mail " + clock(to.seenAt) + ", before it came", to.seenAt < m.at);
     add("Opened", m.read ? (m.readAt ? clock(m.readAt) + ", " + age(m.readAt - m.at) + " after it was sent" : "yes, time not kept") : "not opened", !m.read);
     if (answers.length) for (const a of answers) add("Answered", clock(a.at) + " in #" + a.id + ": " + a.subject); else add("Answered", ASKS.has(m.kind) ? "no answer yet" : "no answer, and none is expected", true);
+    for (const [id] of tasksOf(m, s)) { const a = el("a", "tasklink", "Open task " + id + " on the board"); a.href = BOARD + "/#task=" + id; a.target = "_blank"; a.rel = "noopener"; row.append(a); }
     for (const [id, t] of tasksOf(m, s)) add("Task " + id, t.title + ": " + taskWord(t, s.now)[1] + (t.started ? ". Started " + clock(t.started) : "") + (t.finished ? ", ended " + clock(t.finished) : "") + ", last report " + clock(t.updated));
     row.append(times, el("pre", "", m.key ? (bodies.get(m.id) ?? "loading") : "(no body: the subject is the whole message)"));
     row.append(acts(m));
