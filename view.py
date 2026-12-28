@@ -39,6 +39,26 @@ def tasks_named(subjects, now):
     return found
 
 
+board_agents = [0, {}]       # when asked, {mail name: what the board says about that session}
+
+
+def on_board(now):
+    """The sessions the agent board knows, by the name they send mail under. Asked at most twice a minute; nothing if the board is not there."""
+    if now - board_agents[0] > 30:
+        known = {}
+        try:
+            with urllib.request.urlopen(BOARD + "/api/agents", timeout=2) as r:
+                for a in json.loads(r.read()):
+                    s = a["session"]
+                    if s.get("mail") and not a["helper"]:
+                        known.setdefault(s["mail"], {"state": s["state"], "idle": s["idleMin"], "context": s["contextTokens"], "repo": s.get("repo", ""),
+                                                     "branch": s.get("branch", ""), "session": s["id"][:8], "tasks": len(a.get("tasks", []))})
+        except (OSError, ValueError, KeyError):
+            pass
+        board_agents[:] = [now, known]
+    return board_agents[1]
+
+
 def state(post, db, who, project):
     """`project` "" is every project; `who` is an inbox's number, 0 for all."""
     now = int(time.time())
@@ -53,6 +73,11 @@ def state(post, db, who, project):
                   (select max(ts) from msgs where dst = a.id and read = 0)
            from agents a %s order by a.project, a.name, a.branch"""
         % ("where a.project = ?" if project else ""), [project] if project else [])]
+    # The same agent on the board: found by the name it sends mail under, bare or with its project.
+    known = on_board(now)
+    for a in agents:
+        bare = a["name"].split("/")[-1].split("@")[0]
+        a["board"] = known.get(a["name"]) or known.get(bare) if a["project"] in ("", post.GENERAL) or known.get(a["name"]) or (known.get(bare) or {}).get("repo") == a["project"] else None
     where, args = [], []
     if who:
         where, args = where + ["(m.src = ? or m.dst = ?)"], args + [who, who]

@@ -177,6 +177,10 @@ function agents(list) {
     const b = el("button", "agent"); b.setAttribute("aria-pressed", String(who === a.id));
     const [tone, words] = presence(a);
     const name = el("span", ""); name.append(el("span", "dot " + tone), a.name, el("small", "", words + (a.unread ? ", oldest unread " + age(last.now - a.oldest) : "")));
+    // The same agent on the board: where it works, whether it is at work, and how much it carries.
+    const on = a.board;
+    if (on) name.append(el("small", "", (on.repo ? on.repo + (on.branch ? " @ " + on.branch : "") + ". " : "") + "On the board: " + (on.state === "working" ? "working" : "idle " + age(on.idle * 60)) + ", context " + Math.round(on.context / 1000) + "k" + (on.tasks ? ", " + on.tasks + " open task" + (on.tasks === 1 ? "" : "s") : "")));
+    else if ((a.branch || (a.project && a.project !== "general")) ) name.append(el("small", "", (a.project && a.project !== "general" ? a.project : "") + (a.branch ? " @ " + a.branch : "")));
     b.append(name, el("span", "count" + (a.unread ? " new" : ""), String(a.unread)));
     b.onclick = () => { who = a.id; whoName = a.name; load(); }; box.append(b);
   }
