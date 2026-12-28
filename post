@@ -40,7 +40,7 @@ SCHEMA = """
 create table if not exists agents(id integer primary key, project text not null default 'general', branch text not null default '',
     name text not null, made integer not null, seen integer not null, unique(project, branch, name));
 create table if not exists dicts(id integer primary key, data blob not null);
-create table if not exists blobs(h blob primary key, d integer, n integer not null, z blob not null) without rowid;
+create table if not exists blobs(h blob primary key, d integer, n integer not null, z blob not null);
 create table if not exists msgs(id integer primary key autoincrement, ts integer not null, src integer not null, dst integer not null,
     kind integer not null, re integer, read integer not null default 0, subj text not null, h blob);
 create index if not exists unread on msgs(dst) where read = 0;
@@ -87,13 +87,24 @@ def connect(path=None):
                         db.execute(statement)
                 db.execute("insert into msgs(id, ts, src, dst, kind, re, read, subj, h) select id, ts, src, dst, kind, re, read, subj, h from msgs_old")
                 db.execute("drop table msgs_old")
+    if "without rowid" in table_sql(db, "blobs"):       # bodies are long rows, which a table without rowid stores badly: every lookup walks through them
+        with writing(db):
+            if "without rowid" in table_sql(db, "blobs"):
+                db.execute("alter table blobs rename to blobs_old")
+                db.execute("create table blobs(h blob primary key, d integer, n integer not null, z blob not null)")
+                db.execute("insert into blobs(h, d, n, z) select h, d, n, z from blobs_old")
+                db.execute("drop table blobs_old")
     if db.execute("select count(*) from dicts").fetchone()[0] == 0:
         db.execute("insert or ignore into dicts(id, data) values (1, ?)", (SEED,))
     return db
 
 
+def table_sql(db, name):
+    return db.execute("select sql from sqlite_master where type = 'table' and name = ?", (name,)).fetchone()[0].lower()
+
+
 def msgs_sql(db):
-    return db.execute("select sql from sqlite_master where type = 'table' and name = 'msgs'").fetchone()[0].lower()
+    return table_sql(db, "msgs")
 
 
 @contextlib.contextmanager
@@ -372,7 +383,8 @@ def cmd_thread(db, a):
         r = db.execute("select re from msgs where id = ?", (top,)).fetchone()
         if r is None:
             raise Fail("no message #%d" % a.id)
-        if not r[0]:
+        # What it answers may have been removed by `gc`: then this is the top of what is left.
+        if not r[0] or db.execute("select 1 from msgs where id = ?", (r[0],)).fetchone() is None:
             break
         top = r[0]
     ids, wave = [top], [top]
@@ -404,11 +416,20 @@ def cmd_cat(db, a):
         key, span = key.split("#", 1)
     if key.startswith("blob:"):
         key = key[5:]
-    sys.stdout.write(lines_of(get_blob(db, find_blob(db, key)).decode(errors="replace"), span))
+    data = get_blob(db, find_blob(db, key))
+    if span:
+        sys.stdout.write(lines_of(data.decode(errors="replace"), span))
+    else:               # whole, byte for byte: what was put may not be text
+        raw = getattr(sys.stdout, "buffer", None)
+        if raw is None:
+            sys.stdout.write(data.decode(errors="replace"))
+        else:
+            sys.stdout.flush()
+            raw.write(data)
 
 
 def fts_query(text):
-    words = re.findall(r"[A-Za-z0-9_]+", text)
+    words = re.findall(r"[^\W_]+", text)        # the index splits a name like snake_case into its words, so the question must too
     if not words:
         raise Fail("give at least one word to look for")
     return " ".join('"%s"' % w for w in words)
@@ -553,10 +574,12 @@ def named_bodies(db):
 def cmd_gc(db, a):
     cut = int(time.time()) - a.days * 86400
     db.execute("begin immediate")
-    old = [r[0] for r in db.execute("select id from msgs where read != 0 and read < ?", (cut,))]
+    # A message opened before times were kept says 1: for that one, when it was sent counts.
+    aged = "(read > 1 and read < ?) or (read = 1 and ts < ?)"
+    old = [r[0] for r in db.execute("select id from msgs where " + aged, (cut, cut))]
     for mid in old:
         db.execute("delete from words where rowid = ?", (mid,))
-    db.execute("delete from msgs where read != 0 and read < ?", (cut,))
+    db.execute("delete from msgs where " + aged, (cut, cut))
     gone = 0
     if a.blobs:
         keep = named_bodies(db)
@@ -692,6 +715,10 @@ def main(argv=None):
         return 1
     except BrokenPipeError:
         return 0
+    except OSError as e:
+        # A file that is not there or can't be read: said in one line, as every other mistake is.
+        sys.stderr.write("post: %s%s\n" % (e.strerror or e, ": " + str(e.filename) if e.filename else ""))
+        return 1
     return 0
 
 

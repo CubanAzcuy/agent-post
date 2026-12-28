@@ -178,7 +178,7 @@ class PostTests(unittest.TestCase):
         self.ok("--as", "builder", "send", "review", "second")
         self.ok("--as", "review", "get", "2")
         db = post.connect()
-        db.execute("update msgs set read = 1 where id = 2")
+        db.execute("update msgs set read = 1, ts = 1000 where id = 2")       # opened, and sent long ago
         db.close()
         self.assertIn("1 messages removed", self.ok("gc"))
         self.assertIn("sent #3", self.ok("--as", "builder", "send", "review", "third"))
@@ -246,6 +246,71 @@ class PostTests(unittest.TestCase):
             server.kill()
             server.wait()
             server.stdout.close()
+
+    def test_thread_shows_what_is_left_after_its_start_was_removed(self):
+        self.ok("--as", "b", "inbox")
+        self.ok("--as", "a", "send", "b", "the question")
+        self.ok("--as", "b", "send", "a", "the answer", "-r", "1")
+        self.ok("--as", "a", "send", "b", "thanks", "-r", "2")
+        db = post.connect()
+        db.execute("update msgs set read = 5 where id = 1")
+        db.close()
+        self.ok("gc", "--days", "1")
+        out = self.ok("--as", "a", "thread", "3")
+        self.assertIn("the answer", out)
+        self.assertIn("thanks", out)
+
+    def test_gc_keeps_mail_that_was_opened_before_times_were_kept(self):
+        self.ok("--as", "b", "inbox")
+        self.ok("--as", "a", "send", "b", "opened long ago, sent now")
+        db = post.connect()
+        db.execute("update msgs set read = 1")       # opened, nobody knows when
+        db.close()
+        self.assertIn("0 messages removed", self.ok("gc", "--days", "30"))
+        db = post.connect()
+        db.execute("update msgs set ts = 1000")
+        db.close()
+        self.assertIn("1 messages removed", self.ok("gc", "--days", "30"))
+
+    def test_find_takes_a_name_with_underscores(self):
+        self.ok("--as", "b", "inbox")
+        self.ok("--as", "a", "send", "b", "the snake_case_name thing")
+        for words in ("snake_case_name", "case_name", "snake-case", "SNAKE"):
+            self.assertIn("snake_case_name", self.ok("--as", "a", "find", words), words)
+        self.assertIn("nothing found", self.ok("--as", "a", "find", "snake_camel"))
+
+    def test_cat_gives_back_bytes_that_are_not_text(self):
+        import sys
+        data = bytes(range(256)) * 3
+        path = os.path.join(self.dir.name, "raw.bin")
+        with open(path, "wb") as f:
+            f.write(data)
+        key = self.ok("put", path).split()[0]
+        got = subprocess.run([sys.executable, os.path.join(HERE, "post"), "cat", key], capture_output=True, env=dict(os.environ, POST_DB=os.environ["POST_DB"]))
+        self.assertEqual(got.stdout, data)
+
+    def test_a_missing_file_is_said_in_one_line(self):
+        self.ok("--as", "b", "inbox")
+        for argv in (("put", "/no/such/file"), ("--as", "a", "send", "b", "subject", "-f", "/no/such/file")):
+            code, out, err = self.run_post(*argv)
+            self.assertEqual((code, out), (1, ""))
+            self.assertEqual(err.count("\n"), 1, err)
+            self.assertIn("/no/such/file", err)
+
+    def test_bodies_move_out_of_the_old_table_layout(self):
+        self.ok("--as", "b", "inbox")
+        db = post.connect()
+        db.executescript("drop table blobs; create table blobs(h blob primary key, d integer, n integer not null, z blob not null) without rowid;")
+        db.close()
+        self.ok("--as", "a", "send", "b", "with a body", "kept through the move " * 40)
+        db = post.connect()
+        db.executescript("alter table blobs rename to t; create table blobs(h blob primary key, d integer, n integer not null, z blob not null) without rowid; insert into blobs select * from t; drop table t;")
+        db.close()
+        self.assertIn("kept through the move", self.ok("--as", "b", "get", "1"))
+        db = post.connect()
+        self.assertNotIn("without rowid", post.table_sql(db, "blobs"))
+        self.assertEqual(db.execute("select count(*) from blobs").fetchone()[0], 1)
+        db.close()
 
     def test_the_owner_marks_read_and_answers_from_the_page(self):
         self.ok("--as", "robert", "inbox")       # the owner's inbox is there, in no project
