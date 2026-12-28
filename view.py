@@ -1,11 +1,40 @@
 """The page to watch the mail on: `post serve`. It only reads; opening a message here does not mark it read."""
 import json
 import os
+import re
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+BOARD = os.environ.get("BOARD_URL", "http://127.0.0.1:8790")
+TASK = re.compile(r"\b(r\d+-[a-z0-9][a-z0-9-]*[a-z0-9])\b")
+runs = {}       # run id: (when asked, {task id: what the board says})
+
+
+def tasks_named(subjects, now):
+    """What the agent board says about the tasks that subjects name, like r10-copy. Asked at most twice a minute a run; nothing if it is not there."""
+    found = {}
+    for task in {t for s in subjects for t in TASK.findall(s)}:
+        run = task.split("-")[0]
+        if run not in runs or now - runs[run][0] > 30:
+            known = {}
+            try:
+                with urllib.request.urlopen(BOARD + "/api/runs/" + run, timeout=2) as r:
+                    for v in json.loads(r.read())["tasks"]:
+                        t = v["task"]
+                        known[t["id"]] = {"title": t["title"], "status": t["status"], "progress": t["progress"], "quiet": v.get("quietMin"),
+                                          "started": (t.get("startedAt") or 0) // 1000, "finished": (t.get("finishedAt") or 0) // 1000,
+                                          "updated": t["updatedAt"] // 1000, "session": (v.get("session") or {}).get("state")}
+            except (OSError, ValueError, KeyError):
+                pass
+            runs[run] = (now, known)
+        if task in runs[run][1]:
+            found[task] = runs[run][1][task]
+    return found
 
 
 def state(post, db, who, project):
@@ -15,9 +44,11 @@ def state(post, db, who, project):
     projects = [{"name": p, "unread": u} for p, u in db.execute(
         """select a.project, (select count(*) from msgs m join agents x on x.id = m.dst where x.project = a.project and m.read = 0)
            from agents a group by a.project order by a.project""")]
-    agents = [{"id": i, "name": post.full(p, b, n, home), "project": p, "branch": b, "seen": now - s, "unread": u, "total": t} for i, p, b, n, s, u, t in db.execute(
+    agents = [{"id": i, "name": post.full(p, b, n, home), "project": p, "branch": b, "seen": now - s, "seenAt": s, "unread": u, "total": t, "oldest": o}
+              for i, p, b, n, s, u, t, o in db.execute(
         """select a.id, a.project, a.branch, a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0),
-                  (select count(*) from msgs where dst = a.id or src = a.id) from agents a %s order by a.project, a.name, a.branch"""
+                  (select count(*) from msgs where dst = a.id or src = a.id), (select min(ts) from msgs where dst = a.id and read = 0)
+           from agents a %s order by a.project, a.name, a.branch"""
         % ("where a.project = ?" if project else ""), [project] if project else [])]
     where, args = [], []
     if who:
@@ -25,9 +56,11 @@ def state(post, db, who, project):
     if project:
         where, args = where + ["(a.project = ? or b.project = ?)"], args + [project, project]
     msgs = [{"id": r[0], "age": now - r[1], "from": post.full(r[10], r[11], r[2], home), "to": post.full(r[12], r[13], r[3], home), "kind": post.KINDS[r[4]],
-             "re": r[5], "read": bool(r[6]), "subject": r[7], "key": r[8].hex() if r[8] else None, "size": r[9]}
+             "re": r[5], "read": bool(r[6]), "subject": r[7], "key": r[8].hex() if r[8] else None, "size": r[9],
+             # A message opened before times were kept says 1: opened, nobody knows when.
+             "at": r[1], "readAt": r[6] if r[6] > 1 else None}
             for r in db.execute(post.HEAD + ("where " + " and ".join(where) + " " if where else "") + "order by m.id desc limit 300", args)]
-    return {"stats": post.stats(db), "projects": projects, "agents": agents, "messages": msgs}
+    return {"stats": post.stats(db), "projects": projects, "agents": agents, "messages": msgs, "now": now, "tasks": tasks_named([m["subject"] for m in msgs], now)}
 
 
 def serve(port, post):
@@ -45,6 +78,10 @@ def serve(port, post):
             self.wfile.write(data)
 
         def do_GET(self):
+            # Only by this machine's own names: a page elsewhere whose name is pointed at 127.0.0.1 must not be able to read the mail.
+            host = self.headers.get("Host", "")
+            if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost") and not host.startswith("[::1]"):
+                return self.reply(403, "text/plain; charset=utf-8", b"use http://127.0.0.1")
             url = urlparse(self.path)
             q = parse_qs(url.query)
             try:

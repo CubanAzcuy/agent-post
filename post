@@ -9,6 +9,7 @@ git:REPO@COMMIT:PATH#FROM-TO and the reader fetches the lines.
 Python 3.9 or later, standard library only.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -40,7 +41,7 @@ create table if not exists agents(id integer primary key, project text not null 
     name text not null, made integer not null, seen integer not null, unique(project, branch, name));
 create table if not exists dicts(id integer primary key, data blob not null);
 create table if not exists blobs(h blob primary key, d integer, n integer not null, z blob not null) without rowid;
-create table if not exists msgs(id integer primary key, ts integer not null, src integer not null, dst integer not null,
+create table if not exists msgs(id integer primary key autoincrement, ts integer not null, src integer not null, dst integer not null,
     kind integer not null, re integer, read integer not null default 0, subj text not null, h blob);
 create index if not exists unread on msgs(dst) where read = 0;
 create index if not exists by_body on msgs(h) where h is not null;
@@ -75,9 +76,39 @@ def connect(path=None):
             insert into agents(id, name, made, seen) select id, name, made, seen from agents_old;
             drop table agents_old;
             commit;""")
+    if "autoincrement" not in msgs_sql(db):         # a file from when a number could be given out again after `gc`
+        with writing(db):
+            if "autoincrement" not in msgs_sql(db):     # nobody did it while this call waited
+                db.execute("alter table msgs rename to msgs_old")
+                db.execute("drop index if exists unread")
+                db.execute("drop index if exists by_body")
+                for statement in SCHEMA.split(";"):
+                    if " msgs(" in statement:
+                        db.execute(statement)
+                db.execute("insert into msgs(id, ts, src, dst, kind, re, read, subj, h) select id, ts, src, dst, kind, re, read, subj, h from msgs_old")
+                db.execute("drop table msgs_old")
     if db.execute("select count(*) from dicts").fetchone()[0] == 0:
-        db.execute("insert into dicts(id, data) values (1, ?)", (SEED,))
+        db.execute("insert or ignore into dicts(id, data) values (1, ?)", (SEED,))
     return db
+
+
+def msgs_sql(db):
+    return db.execute("select sql from sqlite_master where type = 'table' and name = 'msgs'").fetchone()[0].lower()
+
+
+@contextlib.contextmanager
+def writing(db):
+    """One writer at a time from the first read to the last write. Inside another `writing` it is part of that one."""
+    if db.in_transaction:
+        yield
+        return
+    db.execute("begin immediate")
+    try:
+        yield
+    except BaseException:
+        db.execute("rollback")
+        raise
+    db.execute("commit")
 
 
 # ---- bodies
@@ -111,9 +142,10 @@ def encode(db, data):
 
 def put_blob(db, data):
     h = hashlib.blake2b(data, digest_size=HASH_BYTES).digest()
-    if db.execute("select 1 from blobs where h = ?", (h,)).fetchone() is None:
-        d, z = encode(db, data)
-        db.execute("insert into blobs(h, d, n, z) values (?, ?, ?, ?)", (h, d, len(data), z))
+    with writing(db):       # `train` must not swap the dictionary between packing the body and keeping it
+        if db.execute("select 1 from blobs where h = ?", (h,)).fetchone() is None:
+            d, z = encode(db, data)
+            db.execute("insert into blobs(h, d, n, z) values (?, ?, ?, ?)", (h, d, len(data), z))
     return h
 
 
@@ -211,8 +243,11 @@ def find_agent(db, project, branch, name):
 
 def make_agent(db, project, branch, name):
     now = int(time.time())
-    return find_agent(db, project, branch, name) or db.execute(
-        "insert into agents(project, branch, name, made, seen) values (?, ?, ?, ?, ?)", (project, branch, name, now, now)).lastrowid
+    aid = find_agent(db, project, branch, name)
+    if aid is None:         # two sessions may make the same inbox at the same moment: the second finds the first's
+        db.execute("insert or ignore into agents(project, branch, name, made, seen) values (?, ?, ?, ?, ?)", (project, branch, name, now, now))
+        aid = find_agent(db, project, branch, name)
+    return aid
 
 
 def resolve(db, text, home, make=False):
@@ -253,11 +288,12 @@ def send(db, src, dst, kind, subj, body=None, re_id=None):
         raise Fail("a message needs a subject: one line that says what it is about")
     if len(subj) > 200:
         raise Fail("the subject is one line of at most 200 characters; put the rest in the body")
-    h = put_blob(db, body) if body else None
-    mid = db.execute("insert into msgs(ts, src, dst, kind, re, subj, h) values (?, ?, ?, ?, ?, ?, ?)",
-                     (int(time.time()), src, dst, KINDS.index(kind), re_id, subj, h)).lastrowid
-    text = body.decode(errors="replace")[:FTS_BODY_MAX] if body else ""
-    db.execute("insert into words(rowid, subj, body) values (?, ?, ?)", (mid, subj, text))
+    with writing(db):       # the body, the header and the words, or none of them
+        h = put_blob(db, body) if body else None
+        mid = db.execute("insert into msgs(ts, src, dst, kind, re, subj, h) values (?, ?, ?, ?, ?, ?, ?)",
+                         (int(time.time()), src, dst, KINDS.index(kind), re_id, subj, h)).lastrowid
+        text = body.decode(errors="replace")[:FTS_BODY_MAX] if body else ""
+        db.execute("insert into words(rowid, subj, body) values (?, ?, ?)", (mid, subj, text))
     return mid
 
 
@@ -416,6 +452,7 @@ def cmd_wait(db, a):
     """Ends when there is mail. Run it in the background: its end wakes the session."""
     aid = me(db, a)
     end = time.time() + a.timeout if a.timeout else None
+    touched = time.time()
     while True:
         rows = db.execute(HEAD + "where m.dst = ? and m.read = 0 order by m.id", (aid,)).fetchall()
         if rows:
@@ -426,6 +463,9 @@ def cmd_wait(db, a):
             print("nothing new")
             return
         time.sleep(a.every)
+        if time.time() - touched >= 60:     # a session that waits is there: say so, or it looks gone
+            touched = time.time()
+            db.execute("update agents set seen = ? where id = ?", (int(touched), aid))
 
 
 def stats(db, path=None):
@@ -494,6 +534,22 @@ def cmd_train(db, a):
     print("dictionary %d; bodies are %s smaller" % (did, size(saved)))
 
 
+def named_bodies(db):
+    """The bodies that mail still needs: those of the messages there are, and every one that these name as blob:KEY, in a subject or in a body."""
+    every = [r[0] for r in db.execute("select h from blobs")]
+    keep = {r[0] for r in db.execute("select distinct h from msgs where h is not null")}
+    texts = [r[0].encode() for r in db.execute("select subj from msgs")]
+    look = list(keep)
+    while True:
+        texts += [get_blob(db, h) for h in look]
+        keys = {k.decode() for t in texts for k in re.findall(rb"blob:([0-9a-f]{4,%d})" % (HASH_BYTES * 2), t)}
+        look = [h for h in every if h not in keep and any(h.hex().startswith(k) for k in keys)]
+        if not look:
+            return keep
+        keep.update(look)
+        texts = []
+
+
 def cmd_gc(db, a):
     cut = int(time.time()) - a.days * 86400
     db.execute("begin immediate")
@@ -501,8 +557,12 @@ def cmd_gc(db, a):
     for mid in old:
         db.execute("delete from words where rowid = ?", (mid,))
     db.execute("delete from msgs where read != 0 and read < ?", (cut,))
-    gone = db.execute("delete from blobs where h not in (select h from msgs where h is not null)" if a.blobs else
-                      "delete from blobs where 0").rowcount
+    gone = 0
+    if a.blobs:
+        keep = named_bodies(db)
+        for (h,) in db.execute("select h from blobs").fetchall():
+            if h not in keep:
+                gone += db.execute("delete from blobs where h = ?", (h,)).rowcount
     db.execute("commit")
     db.execute("vacuum")
     print("%d messages removed, %d bodies removed, file %s" % (len(old), gone, size(os.path.getsize(db_path()))))
@@ -589,7 +649,7 @@ def parser():
 
     c = s.add_parser("gc", help="remove read messages older than some days")
     c.add_argument("--days", type=int, default=14)
-    c.add_argument("--blobs", action="store_true", help="also bodies that no message names any more (keys from `put` stop working)")
+    c.add_argument("--blobs", action="store_true", help="also bodies that no message has or names as blob:KEY any more (a key from `put` that no mail names stops working)")
     c.set_defaults(run=cmd_gc)
 
     c = s.add_parser("serve", help="a page to watch the mail on")

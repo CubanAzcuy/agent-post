@@ -155,6 +155,98 @@ class PostTests(unittest.TestCase):
         self.assertIn("*#2", self.ok("--as", "review", "inbox"))
         self.assertEqual(self.ok("find", "old"), "nothing found\n")
 
+    def test_gc_keeps_a_body_that_mail_still_names(self):
+        self.ok("--as", "review", "inbox")
+        with open(os.path.join(self.dir.name, "inner.txt"), "w") as f:
+            f.write("the inner log\n" * 40)
+        inner = self.ok("put", f.name).strip()
+        with open(os.path.join(self.dir.name, "outer.txt"), "w") as f:
+            f.write("see " + inner + " for the rest\n")
+        outer = self.ok("put", f.name).strip()
+        with open(os.path.join(self.dir.name, "loose.txt"), "w") as f:
+            f.write("nobody names this\n" * 40)
+        loose = self.ok("put", f.name).strip()
+        self.ok("--as", "builder", "send", "review", "the log is " + outer[:13])        # a shortened key, in the subject
+        self.assertIn("0 messages removed, 1 bodies removed", self.ok("gc", "--blobs"))
+        self.assertIn("the inner log", self.ok("cat", inner))
+        self.assertIn("for the rest", self.ok("cat", outer))
+        self.assertNotEqual(self.run_post("cat", loose)[0], 0)
+
+    def test_a_number_is_never_given_out_twice(self):
+        self.ok("--as", "review", "inbox")
+        self.ok("--as", "builder", "send", "review", "first")
+        self.ok("--as", "builder", "send", "review", "second")
+        self.ok("--as", "review", "get", "2")
+        db = post.connect()
+        db.execute("update msgs set read = 1 where id = 2")
+        db.close()
+        self.assertIn("1 messages removed", self.ok("gc"))
+        self.assertIn("sent #3", self.ok("--as", "builder", "send", "review", "third"))
+
+    def test_a_file_whose_numbers_could_repeat_is_taken_over(self):
+        import sqlite3
+        db = sqlite3.connect(os.environ["POST_DB"], isolation_level=None)
+        db.executescript(post.SCHEMA.replace(" autoincrement", ""))
+        db.execute("insert into dicts(id, data) values (1, ?)", (post.SEED,))
+        db.execute("insert into agents(id, name, made, seen) values (1, 'builder', 1, 1), (2, 'review', 1, 1)")
+        db.execute("insert into msgs(id, ts, src, dst, kind, subj) values (7, 1, 1, 2, 0, 'kept')")
+        db.execute("insert into words(rowid, subj, body) values (7, 'kept', '')")
+        db.close()
+        self.assertIn("#7 builder>review", self.ok("--as", "review", "inbox"))
+        self.assertIn("#7", self.ok("find", "kept"))
+        self.ok("--as", "review", "get", "7")
+        db = post.connect()
+        db.execute("update msgs set read = 1")
+        self.assertEqual(sorted(r[0] for r in db.execute("select name from sqlite_master where type = 'index' and tbl_name = 'msgs'")), ["by_body", "unread"])
+        db.close()
+        self.ok("gc")
+        self.assertIn("sent #8", self.ok("--as", "builder", "send", "review", "next"))
+
+    def test_nobody_swaps_the_dictionary_while_a_body_is_packed(self):
+        import sqlite3
+        self.ok("--as", "review", "inbox")
+        db = post.connect()
+        other = sqlite3.connect(os.environ["POST_DB"], timeout=0.05, isolation_level=None)
+        packed, real = [], post.encode
+
+        def encode(d, data):
+            with self.assertRaises(sqlite3.OperationalError):       # what `train` begins with
+                other.execute("begin immediate")
+            packed.append(1)
+            return real(d, data)
+        post.encode = encode
+        try:
+            post.send(db, 1, 1, "note", "subject", b"a body " * 30)
+        finally:
+            post.encode = real
+        self.assertEqual(packed, [1])
+        other.execute("begin immediate")        # and afterwards it may
+        other.execute("rollback")
+
+    def test_the_page_answers_only_to_this_machines_names(self):
+        import http.client
+        import socket
+        import sys
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        server = subprocess.Popen([sys.executable, os.path.join(HERE, "post"), "serve", "--port", str(port)], stdout=subprocess.PIPE)
+        try:
+            server.stdout.readline()
+
+            def status(host):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", "/api/state", headers={"Host": host})
+                return c.getresponse().status
+            self.assertEqual(status("127.0.0.1:%d" % port), 200)
+            self.assertEqual(status("localhost:%d" % port), 200)
+            self.assertEqual(status("evil.example:%d" % port), 403)
+            self.assertEqual(status("127.0.0.1.evil.example"), 403)
+        finally:
+            server.kill()
+            server.wait()
+            server.stdout.close()
+
     def test_train_makes_mail_smaller_and_keeps_it_readable(self):
         self.ok("--as", "review", "inbox")
         bodies = ["Review of commit %d on lane-input: no finding in Sources/SwiftMultiplatform/ui/ui/node/LayoutNode.swift, checked setModifier and diffSlots, case %d" % (i, i * 7)

@@ -61,8 +61,25 @@ A question should carry what the other session cannot see: the repo and commit, 
 post serve            # http://127.0.0.1:8791
 ```
 
-A page with a button for each project, every inbox, the unread counts, the exchanges as threads, and how much room it all takes. It answers on this machine only and
-only reads: opening a message there does not mark it read.
+A page to see what became of the mail. It answers on this machine only and only reads: opening a message there does not mark it read.
+
+- **Messages for you** (the `robert` inbox) are in a box of their own at the top, already open.
+- **Every message has one status:**
+
+| Status | It means |
+|---|---|
+| Answered | a reply was sent, and how long that took |
+| Opened | the receiver read the body, and when |
+| Seen in list | the receiver checked mail since and saw the subject, but did not open the body. Normal for a `done` note |
+| Waiting | a question (`quick` or `deep`) that was seen or opened over an hour ago and has no answer |
+| Not seen | the receiver has not checked mail since it came. After an hour it is red, with when they last looked |
+
+- **Open a message** for its times: sent, seen, opened, answered.
+- **A task named in the subject**, like `r10-copy`, shows what the agent board says about it: not started, being worked on, done and when, or that its agent is gone. This needs the board running on port 8790 (`BOARD_URL` to change it).
+- **Each inbox** shows when its agent was last there. "Not answering" means mail has come since it last looked and it has been away for over two hours. Those are also named in a red line at the top.
+- A session that runs `post wait` counts as there: it says so once a minute.
+
+"Seen" is when a name last ran any `post` command. The page can't tell a session that is busy elsewhere from one that is gone; the agent board can.
 
 ## How it stays small
 

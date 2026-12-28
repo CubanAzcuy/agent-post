@@ -34,6 +34,21 @@
   .count { align-self: center; min-width: 22px; text-align: center; border-radius: 11px; padding: 1px 7px; font-size: 12px; font-variant-numeric: tabular-nums; background: var(--line); color: var(--soft); }
   .count.new { background: var(--new); color: #fff; }
   .row { border-bottom: 1px solid var(--line); }
+  .state { display: inline-block; border-radius: 10px; padding: 1px 9px; font-size: 12px; font-weight: 600; white-space: nowrap; border: 1px solid currentColor; }
+  .state.good { color: var(--reply); } .state.plain { color: var(--soft); } .state.wait { color: var(--note); } .state.bad { color: var(--new); } .state.you { color: #fff; background: var(--new); border-color: var(--new); }
+  .line2 { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--soft); font-size: 12px; }
+  .task { border-radius: 4px; padding: 0 6px; background: var(--line); color: var(--ink); font-size: 12px; white-space: nowrap; }
+  .task.done { color: var(--reply); } .task.running { color: var(--quick); } .task.review, .task.quiet { color: var(--note); } .task.failed, .task.gone { color: var(--new); }
+  .times { margin: 0; padding: 8px 12px 8px 34px; list-style: none; border-top: 1px dashed var(--line); font-size: 13px; }
+  .times li { padding: 1px 0; } .times b { display: inline-block; min-width: 92px; font-weight: 600; } .times .no { color: var(--soft); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; margin-right: 6px; background: var(--soft); }
+  .dot.good { background: var(--reply); } .dot.wait { background: var(--note); } .dot.bad { background: var(--new); }
+  #you { margin: 0 24px 14px; background: var(--panel); border: 2px solid var(--new); border-radius: 10px; }
+  #you h2 { margin: 0; padding: 10px 12px; font-size: 13px; color: var(--new); border-bottom: 1px solid var(--line); }
+  #alarm { margin: 0 24px 14px; padding: 10px 12px; border-radius: 10px; background: var(--new); color: #fff; font-weight: 600; }
+  #key { padding: 0 24px 12px; color: var(--soft); font-size: 12px; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
+  @media (max-width: 760px) { #numbers { grid-template-columns: 1fr 1fr; } #numbers .number:nth-child(n+3) { display: none; } .times b { min-width: 0; display: block; } .times, pre { padding-left: 12px; }
+  @media (max-width: 760px) { .head { grid-template-columns: auto 1fr auto !important; } .head .who { grid-column: 1 / -1; } .head .subject { grid-column: 1 / -1; white-space: normal; } .head .kind { display: none; } }
   .row:last-child { border-bottom: 0; }
   .head { display: grid; grid-template-columns: 54px 64px minmax(120px, 340px) 1fr auto; gap: 10px; align-items: baseline; width: 100%; padding: 8px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .head:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
@@ -58,7 +73,16 @@
 <body>
 <header><h1>Post</h1><span id="live">loading</span></header>
 <section id="numbers" aria-label="Totals"></section>
+<div id="alarm" hidden></div>
+<section id="you" hidden><h2 id="youtitle"></h2><div id="yourows"></div></section>
 <nav id="projects" aria-label="Projects"></nav>
+<div id="key">
+  <span><span class="state good">Answered</span> a reply was sent</span>
+  <span><span class="state plain">Opened</span> the body was read</span>
+  <span><span class="state plain">Seen in list</span> the subject was seen, the body not opened</span>
+  <span><span class="state wait">Waiting</span> a question with no answer yet</span>
+  <span><span class="state bad">Not seen</span> the receiver has not checked mail since</span>
+</div>
 <main>
   <aside><h2>Inboxes</h2><div id="agents"></div></aside>
   <section id="mail"><h2 id="title">All mail</h2><div id="rows"></div></section>
@@ -68,7 +92,52 @@ let who = 0, whoName = "", project = "", open = new Set(), bodies = new Map(), s
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
 function size(n) { return n == null ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
-function age(s) { return s >= 86400 ? Math.floor(s / 86400) + " d" : s >= 3600 ? Math.floor(s / 3600) + " h" : s >= 60 ? Math.floor(s / 60) + " min" : s + " s"; }
+function age(s) { s = Math.max(0, s); return s >= 86400 ? Math.floor(s / 86400) + " d " + Math.floor(s % 86400 / 3600) + " h" : s >= 3600 ? Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min" : s >= 60 ? Math.floor(s / 60) + " min" : s + " s"; }
+function clock(t) { const d = new Date(t * 1000), today = new Date().toDateString() === d.toDateString();
+  return (today ? "today " : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " ") + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); }
+const ME = "robert", ASKS = new Set(["quick", "deep"]);
+let last = null;
+
+// How an inbox is doing: is anybody there, and is mail piling up?
+function presence(a) {
+  if (a.name === ME) return ["plain", a.unread ? a.unread + " for you to read" : "your inbox"];
+  const stuck = a.unread && a.oldest && a.seenAt < a.oldest;
+  if (a.seen < 600) return ["good", "here " + age(a.seen) + " ago"];
+  if (a.seen < 7200) return [stuck ? "wait" : "plain", "last here " + age(a.seen) + " ago"];
+  return [stuck ? "bad" : "plain", (stuck ? "not answering: " : "") + "away for " + age(a.seen)];
+}
+
+// What became of one message. `answers` are the replies to it, `to` is the inbox it went to.
+function fate(m, answers, to, now) {
+  const old = now - m.at, asks = ASKS.has(m.kind);
+  if (answers.length) return ["good", "Answered", "answered " + age(answers[0].at - m.at) + " later, in #" + answers[0].id];
+  if (m.to === ME) return m.read ? ["plain", "You opened it", ""] : ["you", "For you, unread", ""];
+  if (m.read) {
+    const since = m.readAt ? now - m.readAt : null;
+    if (asks && (since === null || since > 3600)) return ["wait", "Waiting for an answer", "opened" + (since === null ? "" : " " + age(since) + " ago") + ", no reply yet"];
+    return ["plain", "Opened", m.readAt ? "opened " + age(m.readAt - m.at) + " after it was sent" : ""];
+  }
+  if (to && to.seenAt >= m.at) {
+    if (asks && old > 3600) return ["wait", "Waiting: seen, not opened", m.to + " was here since, but has not opened it for " + age(old)];
+    return ["plain", "Seen in list", m.to + " saw the subject, did not open the body"];
+  }
+  if (!to) return ["plain", "Not opened", ""];
+  if (old > 3600) return ["bad", "Not seen for " + age(old), m.to + " has not checked mail since " + clock(to.seenAt)];
+  return ["plain", "Not seen yet", m.to + " last checked mail " + age(to.seen) + " ago"];
+}
+
+function taskWord(t, now) {
+  if (t.status === "done") return ["done", "done " + (t.finished ? clock(t.finished) : "")];
+  if (t.status === "running") {
+    if (t.session === "ended") return ["gone", "started " + clock(t.started) + ", its agent is gone"];
+    if (t.quiet != null) return ["quiet", "started " + clock(t.started) + ", " + t.progress + "%, no report for " + age(t.quiet * 60)];
+    return ["running", "being worked on since " + clock(t.started) + ", " + t.progress + "%"];
+  }
+  if (t.status === "review") return ["review", "waiting for you"];
+  if (t.status === "queued") return ["queued", "not started"];
+  return [t.status, t.status + (t.finished ? " " + clock(t.finished) : "")];
+}
+function tasksOf(m, s) { return [...new Set(m.subject.match(/\br\d+-[a-z0-9][a-z0-9-]*[a-z0-9]\b/g) || [])].filter(id => s.tasks[id]).map(id => [id, s.tasks[id]]); }
 
 function numbers(s) {
   const box = document.getElementById("numbers"); box.replaceChildren();
@@ -90,11 +159,16 @@ function projects(list) {
 
 function agents(list) {
   const box = document.getElementById("agents"); box.replaceChildren();
+  // Said out loud at the top: mail that sits because nobody is there to read it.
+  const silent = list.filter(a => a.name !== ME && presence(a)[0] === "bad"), alarm = document.getElementById("alarm");
+  alarm.hidden = !silent.length;
+  alarm.textContent = silent.length ? "Not getting through: " + silent.map(a => a.name + " has " + a.unread + " unread and has been away for " + age(a.seen)).join("; ") + ". These agents are not reading their mail." : "";
   const all = el("button", "agent"); all.setAttribute("aria-pressed", String(who === 0)); all.append(el("span", "", "Everyone"));
   all.onclick = () => { who = 0; whoName = ""; load(); }; box.append(all);
   for (const a of list) {
     const b = el("button", "agent"); b.setAttribute("aria-pressed", String(who === a.id));
-    const name = el("span", "", a.name); name.append(el("small", "", "seen " + age(a.seen) + " ago, " + a.total + " in all"));
+    const [tone, words] = presence(a);
+    const name = el("span", ""); name.append(el("span", "dot " + tone), a.name, el("small", "", words + (a.unread ? ", oldest unread " + age(last.now - a.oldest) : "")));
     b.append(name, el("span", "count" + (a.unread ? " new" : ""), String(a.unread)));
     b.onclick = () => { who = a.id; whoName = a.name; load(); }; box.append(b);
   }
@@ -114,29 +188,50 @@ async function toggle(m) {
   load();
 }
 
-function rows(list) {
-  const box = document.getElementById("rows"); box.replaceChildren();
-  document.getElementById("title").textContent = who ? "Mail of " + whoName : project ? "Mail in " + project : "All mail";
-  if (!list.length) { box.append(el("div", "empty", "No mail yet. `post send NAME \"subject\"` puts the first one here.")); return; }
-  for (const group of threads(list)) {
-    group.forEach((m, i) => {
-      const row = el("div", "row" + (i ? " answer" : "") + (m.read ? "" : " unread"));
-      const head = el("button", "head"); head.setAttribute("aria-expanded", String(open.has(m.id)));
-      head.append(el("span", "id" + (m.read ? "" : " new"), "#" + m.id), el("span", "kind " + m.kind, m.kind), el("span", "who", m.from + " \u2192 " + m.to),
-                  el("span", "subject", m.subject), el("span", "meta", [m.read ? "read" : "unread", size(m.size), age(m.age) + " ago"].filter(Boolean).join("  \u00b7  ")));
-      head.onclick = () => toggle(m); row.append(head);
-      if (open.has(m.id)) row.append(el("pre", "", m.key ? (bodies.get(m.id) ?? "loading") : "(no body: the subject is the whole message)"));
-      box.append(row);
-    });
+function oneRow(m, s, answer) {
+  const answers = s.messages.filter(x => x.re === m.id).sort((a, b) => a.id - b.id), to = s.agents.find(a => a.name === m.to);
+  const [tone, word, why] = fate(m, answers, to, s.now);
+  const row = el("div", "row" + (answer ? " answer" : "") + (m.read ? "" : " unread"));
+  const head = el("button", "head"); head.setAttribute("aria-expanded", String(open.has(m.id)));
+  head.append(el("span", "id", "#" + m.id), el("span", "kind " + m.kind, m.kind), el("span", "who", m.from + " \u2192 " + m.to),
+              el("span", "subject", m.subject), el("span", "meta", clock(m.at) + "  \u00b7  " + age(s.now - m.at) + " ago"));
+  const line = el("span", "line2"); line.append(el("span", "state " + tone, word)); if (why) line.append(el("span", "", why));
+  for (const [id, t] of tasksOf(m, s)) { const [c, w] = taskWord(t, s.now); line.append(el("span", "task " + c, "task " + id + ": " + w)); }
+  head.append(line); head.onclick = () => toggle(m); row.append(head);
+  if (open.has(m.id)) {
+    const times = el("ul", "times"), add = (label, text, missing) => { const li = el("li", missing ? "no" : ""); li.append(el("b", "", label), text); times.append(li); };
+    add("Sent", clock(m.at) + " by " + m.from + ", as " + (ASKS.has(m.kind) ? "a question (" + m.kind + ")" : m.kind === "done" ? "a result, no answer needed" : m.kind));
+    if (to) add("Seen in list", to.seenAt >= m.at ? "yes: " + m.to + " checked mail after it came, last at " + clock(to.seenAt) : "not yet: " + m.to + " last checked mail " + clock(to.seenAt) + ", before it came", to.seenAt < m.at);
+    add("Opened", m.read ? (m.readAt ? clock(m.readAt) + ", " + age(m.readAt - m.at) + " after it was sent" : "yes, time not kept") : "not opened", !m.read);
+    if (answers.length) for (const a of answers) add("Answered", clock(a.at) + " in #" + a.id + ": " + a.subject); else add("Answered", ASKS.has(m.kind) ? "no answer yet" : "no answer, and none is expected", true);
+    for (const [id, t] of tasksOf(m, s)) add("Task " + id, t.title + ": " + taskWord(t, s.now)[1] + (t.started ? ". Started " + clock(t.started) : "") + (t.finished ? ", ended " + clock(t.finished) : "") + ", last report " + clock(t.updated));
+    row.append(times, el("pre", "", m.key ? (bodies.get(m.id) ?? "loading") : "(no body: the subject is the whole message)"));
   }
+  return row;
+}
+
+function rows(s) {
+  const list = s.messages, box = document.getElementById("rows"); box.replaceChildren();
+  document.getElementById("title").textContent = who ? "Mail of " + whoName : project ? "Mail in " + project : "All mail between agents";
+  const mine = list.filter(m => m.to === ME && !m.read), you = document.getElementById("you");
+  you.hidden = !mine.length;
+  if (mine.length) {
+    document.getElementById("youtitle").textContent = mine.length === 1 ? "1 message for you" : mine.length + " messages for you";
+    const yours = document.getElementById("yourows"); yours.replaceChildren();
+    for (const m of mine) { open.add(m.id); if (m.key && !bodies.has(m.id)) fetch("/api/body?id=" + m.id).then(r => r.text()).then(t => { bodies.set(m.id, t); load(); }); yours.append(oneRow(m, s, false)); }
+  }
+  if (!list.length) { box.append(el("div", "empty", "No mail yet. `post send NAME \"subject\"` puts the first one here.")); return; }
+  for (const group of threads(list)) group.forEach((m, i) => { if (!(m.to === ME && !m.read)) box.append(oneRow(m, s, i > 0)); });
 }
 
 async function load() {
   try {
     const s = await (await fetch("/api/state?agent=" + who + "&project=" + encodeURIComponent(project))).json();
     // Drawn again only when something changed, so that a body that is being read stays where it is.
-    const now = JSON.stringify([who, project, [...open], s.stats, s.projects, s.agents.map(a => [a.id, a.name, a.unread, a.total]), s.messages.map(m => [m.id, m.read]), [...bodies.keys()]]);
-    if (now !== shown) { shown = now; numbers(s.stats); projects(s.projects); agents(s.agents); rows(s.messages); }
+    last = s;
+    // Times are shown to the minute, so a new minute is a change too.
+    const now = JSON.stringify([who, project, [...open], s.stats, s.projects, s.agents.map(a => [a.id, a.name, a.unread, a.total, Math.floor(a.seen / 60)]), s.messages.map(m => [m.id, m.read]), [...bodies.keys()], s.tasks, Math.floor(s.now / 60)]);
+    if (now !== shown) { shown = now; numbers(s.stats); projects(s.projects); agents(s.agents); rows(s); }
     document.getElementById("live").textContent = "live, checked " + new Date().toLocaleTimeString();
   } catch (e) { document.getElementById("live").textContent = "not reachable: is `post serve` still running?"; }
 }
