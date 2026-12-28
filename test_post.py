@@ -248,7 +248,8 @@ class PostTests(unittest.TestCase):
             server.stdout.close()
 
     def test_the_owner_marks_read_and_answers_from_the_page(self):
-        self.ok("--as", "movies/lead", "send", "robert", "Which of the two?", "A or B", "-k", "quick", "--new")
+        self.ok("--as", "robert", "inbox")       # the owner's inbox is there, in no project
+        self.ok("--as", "movies/lead", "send", "robert", "Which of the two?", "A or B", "-k", "quick")
         self.ok("--as", "movies/lead", "send", "movies/review", "not for the owner", "--new")
         import view
         db = post.connect()
@@ -276,7 +277,8 @@ class PostTests(unittest.TestCase):
         import http.client
         import socket
         import sys
-        self.ok("--as", "movies/lead", "send", "robert", "For you", "--new")
+        self.ok("--as", "robert", "inbox")
+        self.ok("--as", "movies/lead", "send", "robert", "For you")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -294,6 +296,7 @@ class PostTests(unittest.TestCase):
             self.assertEqual(status("/api/elsewhere", '{"id":1}'), 404)
             self.assertEqual(status("/api/answer", '{"id":1,"text":""}'), 400)
             self.assertEqual(status("/api/read", '{"id":1}'), 200)
+            self.assertEqual(self.ok("--as", "robert", "inbox").strip(), "nothing new")
             self.assertEqual(status("/api/answer", '{"id":1,"text":"Thanks"}'), 201)
         finally:
             server.kill()
