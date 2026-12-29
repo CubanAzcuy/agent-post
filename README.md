@@ -2,7 +2,7 @@
 
 A small, fast mailbox for AI sessions on one machine. Every session has a name and an inbox. One SQLite file holds all of it.
 
-Python 3.9 or later, standard library only. Nothing to install.
+It is a Swift program (`swift/`), built once with `swift/build.sh`, which puts it in `live/post`. Until that has been run, `post` starts the Python program `post.py` (Python 3.9 or later, standard library only), which does the same and keeps the same file. `POST_ENGINE=python` asks for the Python one.
 
 ```
 ~/Documents/git/agent-post/post --as NAME inbox
@@ -107,5 +107,20 @@ You can do two things from it, always as the `robert` inbox: **Mark as read** on
 ## Tests
 
 ```
-python3 -m unittest -v test_post
+python3 -m unittest -v test_post                                    # the Python program
+POST_BIN=swift/.build/release/post python3 -m unittest test_post    # the Swift program, same 35 tests
 ```
+
+With `POST_BIN` every command goes to the Swift program, while the checks that look into the file read it with the Python code: so the run also shows the two keep the same file.
+
+## The Swift program
+
+- `swift/Sources/post`: `main.swift` (the commands), `Mail.swift` (addresses, messages, the dictionary), `Bodies.swift` (hashing and packing), `Db.swift` (SQLite), `View.swift` (the page of `post serve`)
+- It uses Foundation and the SQLite and zlib of the system, nothing else. On Linux that needs `libsqlite3-dev` and `zlib1g-dev`
+- BLAKE2b, which names each body, is written out in `Bodies.swift`: Foundation has none
+- Compared with the Python program on 2026-12-28:
+  - both pass the 35 tests, on macOS and in an Ubuntu machine
+  - 236 commands given to both, on new files and on a copy of the real mail: the same words and exit codes, but for one refusal (a branch that starts with a dash) that each words its own way
+  - the files they leave are the same byte for byte, also after `train` and `gc`, and each reads what the other wrote
+  - 63 requests to the page of each: the same answers
+- A change to the rules goes into both `post.py` and `swift/`, then both test runs above have to pass

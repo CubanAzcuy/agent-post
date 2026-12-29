@@ -1,16 +1,28 @@
-"""Run with: python3 -m unittest -v test_post"""
+"""Run with: python3 -m unittest -v test_post
+
+That tests the Python program (post.py). To test the Swift one, name it:
+
+    POST_BIN=swift/.build/release/post python3 -m unittest test_post
+
+Every command then goes to that program, and the checks that look into the file still read it with the Python code,
+so the run also shows that the two keep the same file.
+"""
 import contextlib
 import importlib.machinery
 import importlib.util
 import io
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-loader = importlib.machinery.SourceFileLoader("post", os.path.join(HERE, "post"))
+loader = importlib.machinery.SourceFileLoader("post", os.path.join(HERE, "post.py"))
+BIN = os.environ.get("POST_BIN")
+BIN = os.path.abspath(BIN) if BIN else None
+PROGRAM = [BIN] if BIN else [sys.executable, os.path.join(HERE, "post.py")]
 spec = importlib.util.spec_from_loader("post", loader)
 post = importlib.util.module_from_spec(spec)
 loader.exec_module(post)
@@ -27,6 +39,9 @@ class PostTests(unittest.TestCase):
         self.dir.cleanup()
 
     def run_post(self, *argv, stdin=None):
+        if BIN:
+            got = subprocess.run([BIN] + list(argv), capture_output=True, input=stdin)
+            return got.returncode, got.stdout.decode(errors="replace"), got.stderr.decode(errors="replace")
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = post.main(list(argv))
@@ -230,7 +245,7 @@ class PostTests(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        server = subprocess.Popen([sys.executable, os.path.join(HERE, "post"), "serve", "--port", str(port)], stdout=subprocess.PIPE)
+        server = subprocess.Popen(PROGRAM + ["serve", "--port", str(port)], stdout=subprocess.PIPE)
         try:
             server.stdout.readline()
 
@@ -286,7 +301,7 @@ class PostTests(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(data)
         key = self.ok("put", path).split()[0]
-        got = subprocess.run([sys.executable, os.path.join(HERE, "post"), "cat", key], capture_output=True, env=dict(os.environ, POST_DB=os.environ["POST_DB"]))
+        got = subprocess.run(PROGRAM + ["cat", key], capture_output=True, env=dict(os.environ, POST_DB=os.environ["POST_DB"]))
         self.assertEqual(got.stdout, data)
 
     def test_a_missing_file_is_said_in_one_line(self):
@@ -347,7 +362,7 @@ class PostTests(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        server = subprocess.Popen([sys.executable, os.path.join(HERE, "post"), "serve", "--port", str(port)], stdout=subprocess.PIPE)
+        server = subprocess.Popen(PROGRAM + ["serve", "--port", str(port)], stdout=subprocess.PIPE)
         try:
             server.stdout.readline()
 
