@@ -9,5 +9,7 @@ let package = Package(
         .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
         .systemLibrary(name: "CZlib", pkgConfig: "zlib", providers: [.apt(["zlib1g-dev"])]),
         .executableTarget(name: "post", dependencies: ["CSQLite", "CZlib"], path: "Sources/post"),
+        // swift test: every command through the built program, and the file read back with the program's own code.
+        .testTarget(name: "postTests", dependencies: ["post"], path: "Tests/postTests"),
     ]
 )

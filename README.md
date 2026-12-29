@@ -107,11 +107,12 @@ You can do two things from it, always as the `robert` inbox: **Mark as read** on
 ## Tests
 
 ```
-python3 -m unittest -v test_post                                    # the Python program
-POST_BIN=swift/.build/release/post python3 -m unittest test_post    # the Swift program, same 35 tests
+cd swift
+swift test                                         # the Swift program
+POST_ENGINE=python POST_BIN=../post swift test     # the Python program, same 35 tests
 ```
 
-With `POST_BIN` every command goes to the Swift program, while the checks that look into the file read it with the Python code: so the run also shows the two keep the same file.
+Every command goes to the built program, each test with a mail file of its own, and the checks that look into the file read it with the Swift code. With `POST_BIN` the commands go to another program: so the second line also shows the two keep the same file.
 
 ## The Swift program
 

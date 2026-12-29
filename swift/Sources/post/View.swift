@@ -13,7 +13,7 @@ private let streamType = SOCK_STREAM
 // The page to watch the mail on: `post serve`. Looking changes nothing. The owner can do two things from it, as the owner's inbox only:
 // mark a message to them as read, and answer a message. It listens on this machine only.
 
-private typealias J = [String: Any]
+typealias J = [String: Any]
 private let owner = "robert"
 private let boardPort: Int = {
     let url = ProcessInfo.processInfo.environment["BOARD_URL"] ?? "http://127.0.0.1:8790"
@@ -190,7 +190,7 @@ private func onBoard(_ at: Int) -> [String: J] {
 // ---- the page's answers
 
 /// `project` "" is every project; `who` is an inbox's number, 0 for all.
-private func state(_ db: Db, _ who: Int, _ project: String) throws -> J {
+func state(_ db: Db, _ who: Int, _ project: String) throws -> J {
     let at = now()
     let home = project.isEmpty ? general : project      // an inbox of no project is shown by its bare name
     let projects: [J] = try db.run("""
@@ -230,16 +230,16 @@ private func state(_ db: Db, _ who: Int, _ project: String) throws -> J {
 }
 
 /// The owner's inbox: the one the page acts as, and the only one.
-private func ownerId(_ db: Db) throws -> Int { try makeAgent(db, general, "", owner) }
+func ownerId(_ db: Db) throws -> Int { try makeAgent(db, general, "", owner) }
 
 /// Marks a message to the owner as read. True if it was unread.
-private func markRead(_ db: Db, _ id: Int) throws -> Bool {
+func markRead(_ db: Db, _ id: Int) throws -> Bool {
     try db.run("update msgs set read = ? where id = ? and dst = ? and read = 0", [.int(Int64(now())), .int(Int64(id)), .int(Int64(try ownerId(db)))])
     return db.changes == 1
 }
 
 /// The owner's answer to message `id`: it goes to the other side of that message, and a message to the owner counts as read.
-private func answer(_ db: Db, _ id: Int, _ given: String) throws -> Int {
+func answer(_ db: Db, _ id: Int, _ given: String) throws -> Int {
     let text = given.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty || text.unicodeScalars.count > 8000 { throw Fail("write 1 to 8000 characters") }
     let me = try ownerId(db)

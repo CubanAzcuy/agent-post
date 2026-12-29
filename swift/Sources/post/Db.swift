@@ -25,6 +25,8 @@ final class Db {
         sqlite3_busy_timeout(h, 10_000)
     }
     deinit { sqlite3_close(h) }
+    /// How long a statement waits for another writer before it gives up.
+    func patience(_ ms: Int32) { sqlite3_busy_timeout(h, ms) }
     func close() { sqlite3_close(h); h = nil }
 
     private var said: String { h.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "no memory" }

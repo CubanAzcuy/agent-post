@@ -123,8 +123,12 @@ func newestDict(_ db: Db) throws -> (id: Int, data: [UInt8]) {
     return (r[0].int, r[1].blob ?? Array(r[1].text.utf8))
 }
 
+/// For the tests: called each time a body is about to be packed.
+var onEncode: (() -> Void)?
+
 /// The smallest of: as it is, deflated, deflated against the newest dictionary. `d` is nil, 0 or the dictionary's number.
 func encode(_ db: Db, _ data: [UInt8]) throws -> (d: Int?, z: [UInt8]) {
+    onEncode?()
     var best: (Int?, [UInt8]) = (nil, data)
     let plain = deflate(data)
     if plain.count < best.1.count { best = (0, plain) }
