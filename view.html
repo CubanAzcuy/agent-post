@@ -73,6 +73,12 @@
   .project { border: 1px solid var(--line); background: var(--panel); color: inherit; font: inherit; border-radius: 16px; padding: 4px 12px; cursor: pointer; }
   .project[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .project .count { margin-left: 6px; }
+  #commits { padding: 0 24px 14px; overflow-x: auto; }
+  #commits h2 { margin: 0 0 6px; }
+  #commits table { border-collapse: collapse; font-size: 13px; }
+  #commits th, #commits td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  #commits th { color: var(--soft); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  #commits .sha { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   .empty { padding: 28px 12px; color: var(--soft); text-align: center; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 </style>
@@ -83,6 +89,7 @@
 <div id="alarm" hidden></div>
 <section id="you" hidden><h2 id="youtitle"></h2><div id="yourows"></div></section>
 <nav id="projects" aria-label="Projects"></nav>
+<section id="commits" hidden><h2>Commits and their roles</h2><table><thead></thead><tbody></tbody></table></section>
 <div id="key">
   <span><span class="state good">Answered</span> a reply was sent</span>
   <span><span class="state plain">Opened</span> the body was read</span>
@@ -267,6 +274,24 @@ function rows(s) {
   for (const group of threads(below)) group.forEach((m, i) => box.append(oneRow(m, s, i > 0)));
 }
 
+// One row for each commit sent as ready, one column for each role: what is waiting on whom.
+function commits(list) {
+  const box = document.getElementById("commits"); box.hidden = !list.length; if (!list.length) return;
+  const roles = []; for (const c of list) for (const r of c.roles) if (!roles.includes(r.role)) roles.push(r.role);
+  const head = el("tr"); for (const h of ["Commit", "Ready", "From", ...roles]) head.append(el("th", "", h));
+  box.querySelector("thead").replaceChildren(head);
+  const looks = { passed: "good", waived: "good", reported: "plain", failed: "bad", stale: "wait", waiting: "wait" };
+  box.querySelector("tbody").replaceChildren(...list.map(c => {
+    const tr = el("tr"); tr.append(el("td", "sha", c.sha.slice(0, 10)), el("td", "meta", c.at ? clock(c.at) : ""), el("td", "who", c.from));
+    for (const name of roles) {
+      const r = c.roles.find(x => x.role === name), td = el("td");
+      if (r) { const mark = el("span", "state " + (looks[r.state] || "plain"), r.state[0].toUpperCase() + r.state.slice(1)); mark.title = r.detail; td.append(mark); }
+      tr.append(td);
+    }
+    return tr;
+  }));
+}
+
 async function load() {
   try {
     const s = await (await fetch("/api/state?agent=" + who + "&project=" + encodeURIComponent(project))).json();
@@ -275,9 +300,9 @@ async function load() {
     // ?inbox=NAME opens the page on that inbox.
     if (wanted) { const a = s.agents.find(x => x.name === wanted); wanted = ""; if (a) { who = a.id; whoName = a.name; return load(); } }
     // Times are shown to the minute, so a new minute is a change too.
-    const now = JSON.stringify([who, project, [...open], s.stats, s.projects, s.agents.map(a => [a.id, a.name, a.unread, a.total, Math.floor(a.seen / 60)]), s.messages.map(m => [m.id, m.read]), [...bodies.keys()], s.tasks, Math.floor(s.now / 60)]);
+    const now = JSON.stringify([who, project, [...open], s.stats, s.projects, s.agents.map(a => [a.id, a.name, a.unread, a.total, Math.floor(a.seen / 60)]), s.messages.map(m => [m.id, m.read]), [...bodies.keys()], s.tasks, s.commits || [], Math.floor(s.now / 60)]);
     // Not while an answer is being written: drawing again would take the cursor away.
-    if (now !== shown && !(shown && document.activeElement && document.activeElement.tagName === "TEXTAREA")) { shown = now; numbers(s.stats); projects(s.projects); agents(s.agents); rows(s); }
+    if (now !== shown && !(shown && document.activeElement && document.activeElement.tagName === "TEXTAREA")) { shown = now; numbers(s.stats); projects(s.projects); agents(s.agents); commits(s.commits || []); rows(s); }
     document.getElementById("live").textContent = "live, checked " + new Date().toLocaleTimeString();
   } catch (e) { document.getElementById("live").textContent = "not reachable: is `post serve` still running?"; }
 }

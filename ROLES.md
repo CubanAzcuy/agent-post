@@ -1,6 +1,37 @@
 # Roles: splitting the work between AI sessions
 
-Status: an idea, written up on 2026-12-26. None of it is built.
+Status: written up on 2026-12-26, built on 2026-12-29 in the Swift program. The next section says what there is; the rest of the page is the reasoning.
+
+## What is built
+
+| Command | What it does |
+|---|---|
+| `post --as NAME join ROLE` | The inbox holds that role from now on. `post who` shows it. |
+| `post send TO SUBJECT -k ready -c COMMIT` | From an inbox that holds `code`: this commit is ready to be judged. |
+| `post send TO SUBJECT -k result -c COMMIT -o pass\|fail\|info` | From an inbox that holds another role: what that role found on that commit. `info` is numbers or notes that decide nothing. |
+| `post status [COMMIT]` | One line for each required role: waiting, passed, failed, reported, waived or stale. Ends with 0 when every required role has passed, with 1 until then. Without a commit: the last one sent as ready. |
+| `post roles` | The project's roles file, its limits, and who holds each role. `--init` writes a starter `post-roles.json` at the top of the repository. |
+| `post roles --hook` | Writes a git pre-commit hook that runs `post check-commit`. |
+| `post check-commit` | Refuses a commit with files outside the role of the session that commits (`POST_ID`, or `--role`). A person, or a session with no role, is not asked. |
+
+- **The rules inside the tool:**
+  - a `ready` comes only from an inbox that holds `code`;
+  - a `result` comes only from an inbox that holds a role, and never from `code` or `plan`;
+  - a result counts for the sender's own role, and for one commit.
+- **The owner may stand in:** from the `robert` inbox, `-k result -c COMMIT -o waive --role test` waives a role for that one commit, and `-o pass` or `-o fail` with `--role` speaks for it.
+- **Two hashes name the same commit** when one begins with the other. Run inside the repository, a hash is kept in full.
+- **Also two more kinds**, `task` and `change-request`, which carry no rule: they are ordinary messages with a name.
+- **The page** has a table "Commits and their roles": one row for each commit sent as ready, one column for each role.
+- **Each role's instructions** are in `roles/ROLE.md`, ready to paste into a session or an instruction file. `join` prints the path.
+
+Chosen where the open questions below had no answer yet, and easy to change:
+
+- Required when a project has no roles file: `test` and `review`.
+- The roles file lives in each project, as `post-roles.json`.
+- A performance result informs (`-o info`) and blocks nothing.
+- The page does not read a project's roles file, so its columns are test, review and whoever else reported.
+
+Not built: the planner as a program (it is a role with instructions, and the limits are printed by `post roles` for it to keep), and a protected branch somewhere the sessions cannot write. The Python fall-back shows these messages but cannot send them or answer `status`.
 
 ## The idea
 

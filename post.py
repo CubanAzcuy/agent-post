@@ -20,7 +20,7 @@ import sys
 import time
 import zlib
 
-KINDS = ["note", "quick", "deep", "reply", "done"]
+KINDS = ["note", "quick", "deep", "reply", "done", "task", "ready", "result", "change-request"]     # the last four are sent by the Swift program only (roles)
 HASH_BYTES = 12
 DICT_MAX = 32768
 FTS_BODY_MAX = 8192

@@ -549,4 +549,176 @@ final class PostTests: XCTestCase {
         git(["init", "-q", "-b", "lane-x", repo])
         XCTAssert(ok("here", cwd: repo + "/deep").contains("--project my-repo --branch lane-x"))
     }
+
+    // ---- roles
+
+    private func rolesOnly() throws { if ProcessInfo.processInfo.environment["POST_ENGINE"] == "python" { throw XCTSkip("roles are in the Swift program only") } }
+    private func fails(_ argv: String..., cwd: String? = nil, saying: String, line: UInt = #line) {
+        let got = runPost(argv, cwd: cwd)
+        XCTAssertEqual(got.code, 1, line: line)
+        XCTAssert(got.err.contains(saying), got.err, line: line)
+    }
+
+    func testARoleIsJoinedAndShown() throws {
+        try rolesOnly()
+        XCTAssertEqual(ok("--as", "movies/tess", "join", "test", cwd: dir), "movies/tess holds the role test\n")
+        ok("--as", "movies/cody", "join", "code", cwd: dir)
+        ok("--as", "movies/tess", "join", "review", cwd: dir)          // a second join replaces the first
+        let who = ok("--project", "movies", "who")
+        XCTAssert(who.contains("0 unread  role review"))
+        XCTAssert(who.contains("0 unread  role code"))
+        fails("--as", "movies/tess", "join", "not a role", saying: "not a role")
+    }
+
+    func testOnlyTheRightRoleSendsAReadyOrAResult() throws {
+        try rolesOnly()
+        let sha = "1f1a3c21aa"
+        ok("--as", "movies/cody", "join", "code", cwd: dir)
+        ok("--as", "movies/tess", "join", "test", cwd: dir)
+        ok("--as", "movies/nobody", "inbox")
+        fails("--as", "movies/tess", "send", "cody", "ready", "-k", "ready", "-c", sha, saying: "holds the role code, and this one holds test")
+        fails("--as", "movies/nobody", "send", "cody", "ready", "-k", "ready", "-c", sha, saying: "join code")
+        fails("--as", "movies/cody", "send", "tess", "ready", "-k", "ready", saying: "names its commit")
+        fails("--as", "movies/cody", "send", "tess", "ready", "-k", "ready", "-c", "main!", saying: "7 to 40 hex digits")
+        fails("--as", "movies/cody", "send", "tess", "tests pass", "-k", "result", "-c", sha, "-o", "pass", saying: "marking its own work")
+        fails("--as", "movies/nobody", "send", "cody", "pass", "-k", "result", "-c", sha, "-o", "pass", saying: "holds a role")
+        fails("--as", "movies/tess", "send", "cody", "pass", "-k", "result", "-c", sha, saying: "says how it went")
+        fails("--as", "movies/tess", "send", "cody", "pass", "-k", "result", "-c", sha, "-o", "waive", saying: "only the owner")
+        fails("--as", "movies/tess", "send", "cody", "pass", "-k", "result", "-c", sha, "-o", "pass", "--role", "review", saying: "only the owner")
+        fails("--as", "movies/tess", "send", "cody", "a note", "-c", sha, saying: "go with -k ready or -k result")
+        XCTAssertEqual(ok("find", "ready"), "nothing found\n", "a refused message is not kept")
+        ok("--as", "movies/cody", "send", "tess", "READY: the player", "-k", "ready", "-c", sha)
+        XCTAssert(ok("--as", "movies/tess", "inbox").contains("cody>tess ready"))
+        ok("--as", "movies/tess", "send", "cody", "PASS: 41 tests", "-k", "result", "-c", sha, "-o", "pass", "-r", "1")
+        XCTAssert(ok("--as", "movies/cody", "inbox").contains("tess>cody result re#1"))
+    }
+
+    func testStatusFollowsACommitThroughItsRoles() throws {
+        try rolesOnly()
+        let one = "1f1a3c21aa", two = "2b2b2b2b2b2b"
+        for (name, role) in [("cody", "code"), ("tess", "test"), ("rhea", "review"), ("pia", "performance")] { ok("--as", "movies/" + name, "join", role, cwd: dir) }
+        fails("--project", "movies", "status", cwd: dir, saying: "no commit has been sent as ready yet")
+        ok("--as", "movies/cody", "send", "tess", "READY one", "-k", "ready", "-c", one)
+        var got = runPost(["--project", "movies", "status"], cwd: dir)
+        var text = String(decoding: got.out, as: UTF8.self)
+        XCTAssertEqual(got.code, 1)
+        XCTAssert(text.contains("commit 1f1a3c21aa  ready #1 by cody"), text)
+        XCTAssert(text.contains("test    waiting  on tess"), text)
+        XCTAssert(text.contains("review  waiting  on rhea"), text)
+        XCTAssert(text.contains("not yet: test, review"), text)
+        ok("--as", "movies/tess", "send", "cody", "FAIL: one test", "-k", "result", "-c", one, "-o", "fail")
+        ok("--as", "movies/rhea", "send", "cody", "No finding", "-k", "result", "-c", "1f1a3c21aaffee", "-o", "pass")     // the same commit, named longer
+        ok("--as", "movies/pia", "send", "cody", "3% slower on the tablet", "-k", "result", "-c", one, "-o", "info")
+        text = String(decoding: runPost(["--project", "movies", "status", one], cwd: dir).out, as: UTF8.self)
+        XCTAssert(text.contains("test         failed   #2 by tess"), text)
+        XCTAssert(text.contains("review       passed   #3 by rhea"), text)
+        XCTAssert(text.contains("performance  reported #4 by pia"), text)
+        XCTAssert(text.contains("(not required)"), text)
+        XCTAssert(text.contains("not yet: test"), text)
+        ok("--as", "movies/tess", "send", "cody", "PASS after the fix to the test data", "-k", "result", "-c", one, "-o", "pass")
+        got = runPost(["--project", "movies", "status", one], cwd: dir)
+        XCTAssertEqual(got.code, 0)
+        XCTAssert(String(decoding: got.out, as: UTF8.self).contains("every required role has passed this commit"))
+        // A new commit: what was said about the old one says nothing about it.
+        ok("--as", "movies/cody", "send", "tess", "READY two", "-k", "ready", "-c", two)
+        got = runPost(["--project", "movies", "status"], cwd: dir)
+        text = String(decoding: got.out, as: UTF8.self)
+        XCTAssertEqual(got.code, 1)
+        XCTAssert(text.contains("commit 2b2b2b2b2b2b"), text)
+        XCTAssert(text.contains("test    stale    its last result is for 1f1a3c21aa, another commit"), text)
+        // The owner may stand in for a role on one commit.
+        ok("--as", "robert", "send", "movies/cody", "One line, no test needed", "-k", "result", "-c", two, "-o", "waive", "--role", "test")
+        ok("--as", "movies/rhea", "send", "cody", "No finding", "-k", "result", "-c", two, "-o", "pass")
+        got = runPost(["--project", "movies", "status", two], cwd: dir)
+        XCTAssertEqual(got.code, 0, String(decoding: got.out, as: UTF8.self))
+        XCTAssert(String(decoding: got.out, as: UTF8.self).contains("test    waived"))
+        // Another project sees none of it.
+        fails("--project", "tile", "status", cwd: dir, saying: "no commit has been sent as ready yet")
+    }
+
+    func testPathPatterns() {
+        XCTAssert(fits("Sources/a/b.swift", "Sources/**"))
+        XCTAssert(fits("Sources/b.swift", "Sources/**/*.swift"))
+        XCTAssert(fits("Sources/x/y/b.swift", "Sources/**/*.swift"))
+        XCTAssertFalse(fits("Tests/b.swift", "Sources/**"))
+        XCTAssertFalse(fits("SourcesExtra/b.swift", "Sources/**"))
+        XCTAssert(fits("README.md", "*.md"))
+        XCTAssertFalse(fits("docs/README.md", "*.md"))
+        XCTAssert(fits("a+b (1).txt", "a+b (?).txt"))
+    }
+
+    func testTheHookRefusesFilesOutsideTheRole() throws {
+        try rolesOnly()
+        let repo = dir + "/repo"
+        try FileManager.default.createDirectory(atPath: repo + "/Sources", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: repo + "/Tests", withIntermediateDirectories: true)
+        let g = ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        git(g + ["init", "-q"])
+        XCTAssert(ok("roles", "--init", cwd: repo).contains("post-roles.json"))
+        fails("roles", "--init", cwd: repo, saying: "there is one already")
+        XCTAssert(ok("--as", "movies/cody", "join", "code", cwd: repo).contains("it may change: Sources/**"))
+        XCTAssert(ok("--as", "movies/rhea", "join", "review", cwd: repo).contains("it changes no files"))
+        let roles = ok("--project", "movies", "roles", cwd: repo)
+        XCTAssert(roles.contains("required: test, review"), roles)
+        XCTAssert(roles.contains("limits: builds 1, freeDiskGB 60, sessions 4"), roles)
+        XCTAssert(roles.contains("code: may change Sources/**; held by cody"), roles)
+        XCTAssert(roles.contains("test: may change Tests/**, Fixtures/**; held by nobody"), roles)
+        _ = write("repo/Sources/a.swift", "let a = 1\n")
+        _ = write("repo/Tests/a.swift", "let t = 1\n")
+        git(g + ["add", "Sources/a.swift"])
+        XCTAssertEqual(runPost(["--as", "movies/cody", "check-commit"], cwd: repo).code, 0)
+        git(g + ["add", "Tests/a.swift"])
+        var got = runPost(["--as", "movies/cody", "check-commit"], cwd: repo)
+        XCTAssertEqual(got.code, 1)
+        XCTAssert(got.err.contains("the role code may not change: Tests/a.swift"), got.err)
+        XCTAssertFalse(got.err.contains("Sources/a.swift,"), got.err)
+        got = runPost(["--as", "movies/rhea", "check-commit"], cwd: repo)
+        XCTAssertEqual(got.code, 1)
+        XCTAssert(got.err.contains("it changes no files"), got.err)
+        XCTAssertEqual(runPost(["check-commit"], cwd: repo).code, 0, "a person, with no name set, is not asked")
+        XCTAssertEqual(runPost(["--as", "movies/stranger", "check-commit"], cwd: repo).code, 0, "nor a session without a role")
+        XCTAssertEqual(runPost(["check-commit", "--role", "test"], cwd: repo).code, 1)
+        fails("check-commit", "--role", "pilot", cwd: repo, saying: "no role called pilot")
+        // And through git itself.
+        XCTAssert(ok("roles", "--hook", cwd: repo).contains("pre-commit"))
+        fails("roles", "--hook", cwd: repo, saying: "there is a pre-commit hook already")
+        func commit(_ id: String) -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            p.arguments = ["git"] + g + ["commit", "-q", "-m", "try"]
+            p.environment = ProcessInfo.processInfo.environment.merging(["POST_ID": id]) { _, new in new }
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try! p.run(); p.waitUntilExit()
+            return p.terminationStatus
+        }
+        if Self.program.hasSuffix("/post") {
+            XCTAssertNotEqual(commit("movies/cody"), 0, "the hook refuses the test file")
+            git(g + ["reset", "-q", "Tests/a.swift"])
+            XCTAssertEqual(commit("movies/cody"), 0)
+        }
+    }
+
+    func testThePageShowsCommitsAndCleanupForgetsThem() throws {
+        try rolesOnly()
+        ok("--as", "movies/cody", "join", "code", cwd: dir)
+        ok("--as", "movies/tess", "join", "test", cwd: dir)
+        ok("--as", "movies/cody", "send", "tess", "READY", "-k", "ready", "-c", "1f1a3c21aa")
+        ok("--as", "movies/tess", "send", "cody", "PASS", "-k", "result", "-c", "1f1a3c21aa", "-o", "pass")
+        var db = try connect()
+        let commits = try state(db, 0, "movies")["commits"] as! [J]
+        XCTAssertEqual(commits.count, 1)
+        XCTAssertEqual(commits[0]["sha"] as? String, "1f1a3c21aa")
+        XCTAssertEqual(commits[0]["from"] as? String, "cody")
+        let roles = commits[0]["roles"] as! [J]
+        XCTAssertEqual(roles.map { $0["role"] as? String }, ["test", "review"])
+        XCTAssertEqual(roles.map { $0["state"] as? String }, ["passed", "waiting"])
+        XCTAssertEqual((try state(db, 0, "tile")["commits"] as! [J]).count, 0)
+        try db.run("update msgs set read = 5")
+        db.close()
+        ok("gc", "--days", "1")
+        db = try connect()
+        XCTAssertEqual(try count(db, "select count(*) from marks"), 0)
+        XCTAssertEqual((try state(db, 0, "")["commits"] as! [J]).count, 0)
+        db.close()
+    }
 }

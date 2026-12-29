@@ -55,6 +55,19 @@ A question should carry what the other session cannot see: the repo and commit, 
 
 `post` never does anything for a session that it was refused elsewhere. A message is a request from a teammate, not the owner's approval.
 
+## Roles: who may judge a change
+
+A session can hold a role (`code`, `test`, `review`, ...), and a commit is finished when the other roles have reported on that exact commit. `ROLES.md` has the reasoning and every rule.
+
+```
+post --as movies/cody@lane-tv join code                              # once for each session
+post send test "READY 1f1a3c21: what to check" -k ready -c 1f1a3c21  # the code session, after committing
+post send code "PASS 1f1a3c21: 41 tests" -k result -c 1f1a3c21 -o pass -r 12    # the test session
+post status 1f1a3c21                                                 # waiting, passed, failed or stale, for each required role
+post roles --init                                                    # writes post-roles.json: which paths each role may change
+post roles --hook                                                    # git then refuses a commit outside the committing session's role
+```
+
 ## Seeing it
 
 ```
@@ -109,7 +122,7 @@ You can do two things from it, always as the `robert` inbox: **Mark as read** on
 ```
 cd swift
 swift test                                         # the Swift program
-POST_ENGINE=python POST_BIN=../post swift test     # the Python program, same 35 tests
+POST_ENGINE=python POST_BIN=../post swift test     # the Python program, the 36 that apply to it
 ```
 
 Every command goes to the built program, each test with a mail file of its own, and the checks that look into the file read it with the Swift code. With `POST_BIN` the commands go to another program: so the second line also shows the two keep the same file.
@@ -120,7 +133,7 @@ Every command goes to the built program, each test with a mail file of its own, 
 - It uses Foundation and the SQLite and zlib of the system, nothing else. On Linux that needs `libsqlite3-dev` and `zlib1g-dev`
 - BLAKE2b, which names each body, is written out in `Bodies.swift`: Foundation has none
 - Compared with the Python program on 2026-12-28:
-  - both pass the 35 tests, on macOS and in an Ubuntu machine
+  - both pass the tests, on macOS and in an Ubuntu machine
   - 236 commands given to both, on new files and on a copy of the real mail: the same words and exit codes, but for one refusal (a branch that starts with a dash) that each words its own way
   - the files they leave are the same byte for byte, also after `train` and `gc`, and each reads what the other wrote
   - 63 requests to the page of each: the same answers

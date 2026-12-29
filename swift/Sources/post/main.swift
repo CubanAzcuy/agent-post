@@ -30,8 +30,13 @@ usage: post [--as NAME] [--project NAME] [--branch NAME] COMMAND ...
 A small, fast mailbox for AI sessions on one machine.
 
 commands:
-  send TO SUBJECT [BODY] [-f FILE] [-k note|quick|deep|reply|done] [-r ID] [--new]
+  send TO SUBJECT [BODY] [-f FILE] [-k KIND] [-r ID] [--new]
                       send a message; BODY - reads it from standard input
+                      kinds: note quick deep reply done task ready result change-request
+  send TO SUBJECT -k ready -c COMMIT
+                      from the code role: this commit is ready to be judged
+  send TO SUBJECT -k result -c COMMIT -o pass|fail|info
+                      from another role: what it found on that commit
   inbox [-a] [-n N]   one line for each new message; -a shows read ones too
   get ID [-l FROM-TO] [--peek]
                       read a message, which marks it read
@@ -42,6 +47,11 @@ commands:
   find WORD... [-n N] [-a]
                       messages that have all these words; -a looks in every project
   who [-a]            the inboxes of your project; -a of every project
+  join ROLE           your inbox holds that role (code, test, review, ...) from now on
+  status [COMMIT]     where each required role stands on a commit; ends with 1 until all have passed
+  roles [--init] [--hook]
+                      the project's roles file; --init writes one, --hook makes git check each commit
+  check-commit        what that hook runs: refuses files outside the committing session's role
   here                the project and branch of the folder you are in
   wait [--timeout S] [--every S]
                       end when there is mail (run it in the background to be woken)
@@ -64,7 +74,11 @@ func wrong(_ text: String) -> Never {
 
 /// What each command takes: options with a value, options without, and how many words (at least, at most).
 let commands: [String: (valued: [String: String], flags: [String: String], words: ClosedRange<Int>)] = [
-    "send": (["-f": "file", "--file": "file", "-k": "kind", "--kind": "kind", "-r": "re", "--re": "re"], ["--new": "new"], 2...3),
+    "send": (["-f": "file", "--file": "file", "-k": "kind", "--kind": "kind", "-r": "re", "--re": "re", "-c": "commit", "--commit": "commit", "-o": "outcome", "--outcome": "outcome", "--role": "role"], ["--new": "new"], 2...3),
+    "join": (["--roles": "roles"], [:], 1...1),
+    "status": (["--roles": "roles"], [:], 0...1),
+    "roles": (["--roles": "roles"], ["--init": "init", "--hook": "hook"], 0...0),
+    "check-commit": (["--roles": "roles", "--role": "role"], [:], 0...0),
     "inbox": (["-n": "n"], ["-a": "all", "--all": "all"], 0...0),
     "get": (["-l": "lines", "--lines": "lines"], ["--peek": "peek"], 1...1),
     "thread": ([:], [:], 1...1),
@@ -188,7 +202,12 @@ func run(_ a: Asked, _ db: Db) throws {
             let there = try db.one("select 1 from msgs where id = ?", [.int(Int64(re))])
             if there == nil { throw Fail("there is no message #\(re) to answer") }
         }
-        let id = try send(db, src, dst, kind, a.words[1], body, re)
+        let mark = try markFor(db, src, kind, commit: a.options["commit"], outcome: a.options["outcome"], forRole: a.options["role"])
+        let id = try db.writing {
+            let id = try send(db, src, dst, kind, a.words[1], body, re)
+            if let mark { try db.run("insert into marks(msg, sha, role, outcome) values (?, ?, ?, ?)", [.int(Int64(id)), .text(mark.sha), .text(mark.role), .text(mark.outcome)]) }
+            return id
+        }
         let to = try db.one("select project, branch, name from agents where id = ?", [.int(Int64(dst))])!
         say("sent #\(id) to \(full(to[0].text, to[1].text, to[2].text, home))")
     case "inbox":
@@ -247,11 +266,19 @@ func run(_ a: Asked, _ db: Db) throws {
     case "who":
         let everything = a.flags.contains("all") || home == general
         let rows = try db.run("""
-            select a.project, a.branch, a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0)
+            select a.project, a.branch, a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0), (select role from roles where agent = a.id)
             from agents a \(everything ? "" : "where a.project in (?, ?) ")order by a.project != ?, a.project, a.seen desc
             """, (everything ? [] : [.text(home), .text(general)]) + [.text(home)])
         let at = now()
-        for r in rows { say("\(full(r[0].text, r[1].text, r[2].text, home))  seen \(age(r[3].int, at)) ago  \(r[4].int) unread") }
+        for r in rows { say("\(full(r[0].text, r[1].text, r[2].text, home))  seen \(age(r[3].int, at)) ago  \(r[4].int) unread" + (r[5].isNull ? "" : "  role " + r[5].text)) }
+    case "join":
+        try join(db, try me(db, a), a.words[0], a)
+    case "status":
+        if !(try status(db, a)) { exitCode = 1 }
+    case "roles":
+        try rolesCommand(db, a)
+    case "check-commit":
+        if !(try checkCommit(db, a)) { exitCode = 1 }
     case "here":
         // What to call yourself in the folder you are in: the project is the repository's name, whichever worktree this is.
         func git(_ words: String...) -> String { let r = runGit(words); return r.code == 0 ? shown(r.out).trimmingCharacters(in: .whitespacesAndNewlines) : "" }
@@ -302,7 +329,7 @@ func run(_ a: Asked, _ db: Db) throws {
         // A message opened before times were kept says 1: for that one, when it was sent counts.
         let aged = "(read > 1 and read < ?) or (read = 1 and ts < ?)"
         let old = try db.run("select id from msgs where " + aged, [cut, cut])
-        for r in old { try db.run("delete from words where rowid = ?", [r[0]]) }
+        for r in old { try db.run("delete from words where rowid = ?", [r[0]]); try db.run("delete from marks where msg = ?", [r[0]]) }
         try db.run("delete from msgs where " + aged, [cut, cut])
         var gone = 0
         if a.flags.contains("blobs") {
@@ -322,10 +349,12 @@ func run(_ a: Asked, _ db: Db) throws {
     }
 }
 
+var exitCode: Int32 = 0
 var asked = read(Array(CommandLine.arguments.dropFirst()))
 do {
     asked.home = try homeOf(asked)
     try run(asked, try connect())
+    if exitCode != 0 { exit(exitCode) }
 } catch let f as Fail {
     complain("post: " + f.text)
     exit(1)

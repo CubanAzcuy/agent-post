@@ -2,7 +2,7 @@ import Foundation
 
 // Agents, addresses and messages: the rules of the mailbox. The same rules, texts and file as the Python `post`.
 
-let kinds = ["note", "quick", "deep", "reply", "done"]
+let kinds = ["note", "quick", "deep", "reply", "done", "task", "ready", "result", "change-request"]
 let general = "general"     // the project of an inbox that belongs to none: the owner's, for one
 let namePattern = "[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
 let branchPattern = "[A-Za-z0-9][A-Za-z0-9._/-]{0,79}"
@@ -17,6 +17,8 @@ create table if not exists msgs(id integer primary key autoincrement, ts integer
 create index if not exists unread on msgs(dst) where read = 0;
 create index if not exists by_body on msgs(h) where h is not null;
 create virtual table if not exists words using fts5(subj, body, content='', contentless_delete=1, detail=none);
+create table if not exists roles(agent integer primary key, role text not null);
+create table if not exists marks(msg integer primary key, sha text not null, role text not null, outcome text not null);
 """
 
 func now() -> Int { Int(Date().timeIntervalSince1970) }
