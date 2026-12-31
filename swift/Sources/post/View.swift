@@ -227,7 +227,7 @@ func state(_ db: Db, _ who: Int, _ project: String) throws -> J {
     let s = try stats(db)
     return ["stats": ["file": s.file, "messages": s.messages, "unread": s.unread, "bodies": s.bodies, "sent": s.sent, "raw": s.raw, "stored": s.stored, "dictionaries": s.dictionaries],
             "projects": projects, "agents": agents, "messages": msgs, "now": at, "tasks": tasksNamed(msgs.map { $0["subject"] as! String }, at),
-            "commits": try commitsFor(db, project)]
+            "commits": try commitsFor(db, project), "plan": try tasksFor(db, project)]
 }
 
 /// The owner's inbox: the one the page acts as, and the only one.

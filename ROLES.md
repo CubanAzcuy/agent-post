@@ -1,6 +1,6 @@
 # Roles: splitting the work between AI sessions
 
-Status: written up on 2026-12-26, built on 2026-12-29 in the Swift program. The next section says what there is; the rest of the page is the reasoning.
+Status: written up on 2026-12-26, built on 2026-12-29 in the Swift program; the planner, the protected branch and the Python fall-back's roles on 2026-12-31. The next section says what there is; the rest of the page is the reasoning.
 
 ## What is built
 
@@ -13,6 +13,12 @@ Status: written up on 2026-12-26, built on 2026-12-29 in the Swift program. The 
 | `post roles` | The project's roles file, its limits, and who holds each role. `--init` writes a starter `post-roles.json` at the top of the repository. |
 | `post roles --hook` | Writes a git pre-commit hook that runs `post check-commit`. |
 | `post check-commit` | Refuses a commit with files outside the role of the session that commits (`POST_ID`, or `--role`). A person, or a session with no role, is not asked. |
+| `post task TO SUBJECT [BODY] --files A,B [--disk GB] [--device NAME] [--build] [--board RUN]` | From an inbox that holds `plan`: a task for one session. Refused while a limit says no. |
+| `post send TO SUBJECT -k ready -c COMMIT -t ID` | The code session: this commit is the work of task ID. |
+| `post done ID --freed GB` | The task's session: it has deleted its build folders. |
+| `post done ID [--drop]` | The planner or the owner: closes the task. Refused until its commit has passed and its session has cleaned up. |
+| `post plan` | The limits as they stand now, and every task in flight with what it waits on. |
+| `post check-branch HOOK` | What the branch hooks run: a session moves a protected branch only to a commit that every required role has passed. |
 
 - **The rules inside the tool:**
   - a `ready` comes only from an inbox that holds `code`;
@@ -30,8 +36,28 @@ Chosen where the open questions below had no answer yet, and easy to change:
 - The roles file lives in each project, as `post-roles.json`.
 - A performance result informs (`-o info`) and blocks nothing.
 - The page does not read a project's roles file, so its columns are test, review and whoever else reported.
+- The owner starts the sessions; the planner only hands out work (question 7).
+- A git hook folder set for all repositories (`core.hooksPath`) must call each repository's own hooks, or none of the checks run. `post roles --hook` says so when it sees one.
 
-Not built: the planner as a program (it is a role with instructions, and the limits are printed by `post roles` for it to keep), and a protected branch somewhere the sessions cannot write. The Python fall-back shows these messages but cannot send them or answer `status`.
+**The planner's limits** are the `limits` of the roles file, and it cannot send a task past them:
+
+| Limit | What refuses a task |
+|---|---|
+| `freeDiskGB` | The disk has less free, or the task's `--disk` budget would take it under. |
+| `sessions` | That many sessions already have a task. One session never has two. |
+| `builds` | That many tasks sent with `--build` are in flight. |
+| A device | Another task in flight has the same `--device`. |
+| Files | Another task in flight has `--files` that overlap. A role that may change files must be given some. |
+
+A task is in flight until its session has run `post done ID --freed GB`. The project's `rules` (a list of texts in the roles file) are written into every task. `--board RUN` puts the task on the agent board too, and the board then follows it: claimed when read, 70% at ready, done when closed.
+
+**The protected branch** is the `protected` list of the roles file, checked by four git hooks (`pre-commit`, `pre-merge-commit`, `pre-push`, `reference-transaction`). A session does not commit or merge on such a branch, and moves, pushes or deletes it only to a commit that has passed. A merge commit is a new commit that nobody has judged, so the protected branch only ever moves forward to a commit that was sent as ready.
+
+Not built, and why:
+
+- **A protected branch that holds against a session that wants round it.** Every session runs as the owner on this machine, so it can unset its name or skip the hooks. That needs the rule at the hosted repository, with a check the sessions cannot write.
+- **The planner starting sessions itself.** It hands out work to sessions the owner started.
+- **The planner in the Python fall-back.** Python has the roles, `status`, the commit check and the branch check.
 
 ## The idea
 

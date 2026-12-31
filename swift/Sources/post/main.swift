@@ -52,6 +52,12 @@ commands:
   roles [--init] [--hook]
                       the project's roles file; --init writes one, --hook makes git check each commit
   check-commit        what that hook runs: refuses files outside the committing session's role
+  check-branch HOOK   what the branch hooks run: a session moves a protected branch only to a commit that passed
+  task TO SUBJECT [BODY] [--files A,B] [--disk GB] [--device NAME] [--build] [--board RUN]
+                      from the plan role: a task for one session; refused while the project's limits say no
+  done ID [--freed GB] [--drop]
+                      the task's session: it has deleted its build folders. The planner: closes the task
+  plan                the limits as they stand, and every task in flight with what it waits on
   here                the project and branch of the folder you are in
   wait [--timeout S] [--every S]
                       end when there is mail (run it in the background to be woken)
@@ -74,11 +80,15 @@ func wrong(_ text: String) -> Never {
 
 /// What each command takes: options with a value, options without, and how many words (at least, at most).
 let commands: [String: (valued: [String: String], flags: [String: String], words: ClosedRange<Int>)] = [
-    "send": (["-f": "file", "--file": "file", "-k": "kind", "--kind": "kind", "-r": "re", "--re": "re", "-c": "commit", "--commit": "commit", "-o": "outcome", "--outcome": "outcome", "--role": "role"], ["--new": "new"], 2...3),
+    "send": (["-f": "file", "--file": "file", "-k": "kind", "--kind": "kind", "-r": "re", "--re": "re", "-c": "commit", "--commit": "commit", "-o": "outcome", "--outcome": "outcome", "--role": "role", "-t": "task", "--task": "task"], ["--new": "new"], 2...3),
     "join": (["--roles": "roles"], [:], 1...1),
     "status": (["--roles": "roles"], [:], 0...1),
     "roles": (["--roles": "roles"], ["--init": "init", "--hook": "hook"], 0...0),
     "check-commit": (["--roles": "roles", "--role": "role"], [:], 0...0),
+    "check-branch": (["--roles": "roles", "--role": "role"], [:], 0...3),
+    "task": (["-f": "file", "--file": "file", "--files": "files", "--disk": "disk", "--device": "device", "--board": "board", "--need": "need", "--roles": "roles"], ["--build": "build"], 2...3),
+    "done": (["--freed": "freed", "--roles": "roles"], ["--drop": "drop"], 1...1),
+    "plan": (["--roles": "roles"], [:], 0...0),
     "inbox": (["-n": "n"], ["-a": "all", "--all": "all"], 0...0),
     "get": (["-l": "lines", "--lines": "lines"], ["--peek": "peek"], 1...1),
     "thread": ([:], [:], 1...1),
@@ -203,13 +213,16 @@ func run(_ a: Asked, _ db: Db) throws {
             if there == nil { throw Fail("there is no message #\(re) to answer") }
         }
         let mark = try markFor(db, src, kind, commit: a.options["commit"], outcome: a.options["outcome"], forRole: a.options["role"])
+        let task = try taskForReady(db, src, a.options["task"], kind: kind, home: home)
         let id = try db.writing {
             let id = try send(db, src, dst, kind, a.words[1], body, re)
+            if let task, let mark { try db.run("update tasks set sha = ? where msg = ?", [.text(mark.sha), .int(Int64(task))]) }
             if let mark { try db.run("insert into marks(msg, sha, role, outcome) values (?, ?, ?, ?)", [.int(Int64(id)), .text(mark.sha), .text(mark.role), .text(mark.outcome)]) }
             return id
         }
         let to = try db.one("select project, branch, name from agents where id = ?", [.int(Int64(dst))])!
         say("sent #\(id) to \(full(to[0].text, to[1].text, to[2].text, home))")
+        if let task, let mark, let key = try db.one("select board from tasks where msg = ?", [.int(Int64(task))])?[0].text, !key.isEmpty { tell(key, ["log": "ready: commit \(mark.sha.prefix(12)), mail #\(id)", "progress": 70]) }
     case "inbox":
         let aid = try me(db, a)
         let everything = a.flags.contains("all")
@@ -222,7 +235,13 @@ func run(_ a: Asked, _ db: Db) throws {
         guard let r = try db.one(head + "where m.id = ?", [.int(Int64(id))]) else { throw Fail("no message #\(id)") }
         say(headerLine(r, home: home))
         if let h = r[8].blob { say(try linesOf(shown(try getBlob(db, h)), a.options["lines"])) }
-        if !a.flags.contains("peek") { try db.run("update msgs set read = ? where id = ? and dst = ? and read = 0", [.int(Int64(now())), .int(Int64(id)), .int(Int64(aid))]) }
+        if !a.flags.contains("peek") {
+            try db.run("update msgs set read = ? where id = ? and dst = ? and read = 0", [.int(Int64(now())), .int(Int64(id)), .int(Int64(aid))])
+            // A task that is on the board is claimed there the first time its session reads it.
+            if db.changes == 1, let key = try db.one("select board from tasks where msg = ? and state = 'open'", [.int(Int64(id))])?[0].text, !key.isEmpty {
+                _ = board("POST", "/api/tasks/\(key)/claim", ["agent": full(r[12].text, r[13].text, r[3].text, home)])
+            }
+        }
     case "thread":
         let id = a.id()
         _ = try me(db, a)
@@ -279,6 +298,14 @@ func run(_ a: Asked, _ db: Db) throws {
         try rolesCommand(db, a)
     case "check-commit":
         if !(try checkCommit(db, a)) { exitCode = 1 }
+    case "check-branch":
+        if !(try checkBranch(db, a)) { exitCode = 1 }
+    case "task":
+        try taskCommand(db, a, try me(db, a))
+    case "done":
+        try doneCommand(db, a, try me(db, a))
+    case "plan":
+        try planCommand(db, a)
     case "here":
         // What to call yourself in the folder you are in: the project is the repository's name, whichever worktree this is.
         func git(_ words: String...) -> String { let r = runGit(words); return r.code == 0 ? shown(r.out).trimmingCharacters(in: .whitespacesAndNewlines) : "" }
@@ -327,9 +354,9 @@ func run(_ a: Asked, _ db: Db) throws {
         let cut = Val.int(Int64(now() - a.int("days", 14) * 86400))
         try db.run("begin immediate")
         // A message opened before times were kept says 1: for that one, when it was sent counts.
-        let aged = "(read > 1 and read < ?) or (read = 1 and ts < ?)"
+        let aged = "((read > 1 and read < ?) or (read = 1 and ts < ?)) and id not in (select msg from tasks where state in ('open', 'cleaned'))"      // a task in flight is kept
         let old = try db.run("select id from msgs where " + aged, [cut, cut])
-        for r in old { try db.run("delete from words where rowid = ?", [r[0]]); try db.run("delete from marks where msg = ?", [r[0]]) }
+        for r in old { try db.run("delete from words where rowid = ?", [r[0]]); try db.run("delete from marks where msg = ?", [r[0]]); try db.run("delete from tasks where msg = ?", [r[0]]) }
         try db.run("delete from msgs where " + aged, [cut, cut])
         var gone = 0
         if a.flags.contains("blobs") {

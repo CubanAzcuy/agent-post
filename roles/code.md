@@ -9,4 +9,6 @@ You write the source. You do not mark your own work.
 - Then wait: `post wait` in the background wakes you. `post status` shows who has answered.
 - On a fail, fix the code, commit, and send a new ready for the new commit. Earlier results do not carry over.
 - If you think a test is wrong, do not touch it. Send the test session a `-k change-request` with your reasons.
-- You are done when `post status COMMIT` says every required role has passed that commit.
+- If the work came as a task from the planner, name it on the ready: add `-t ID`.
+- Work on a branch of your own. A protected branch takes only a commit that has passed.
+- You are done when `post status COMMIT` says every required role has passed that commit, and, for a task, when you have deleted your build folders and said so: `post done ID --freed GB`.

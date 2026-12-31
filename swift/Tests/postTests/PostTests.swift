@@ -552,7 +552,8 @@ final class PostTests: XCTestCase {
 
     // ---- roles
 
-    private func rolesOnly() throws { if ProcessInfo.processInfo.environment["POST_ENGINE"] == "python" { throw XCTSkip("roles are in the Swift program only") } }
+    private func rolesOnly() throws {}       // both programs have roles now
+    private func plannerOnly() throws { if ProcessInfo.processInfo.environment["POST_ENGINE"] == "python" { throw XCTSkip("the planner is in the Swift program only") } }
     private func fails(_ argv: String..., cwd: String? = nil, saying: String, line: UInt = #line) {
         let got = runPost(argv, cwd: cwd)
         XCTAssertEqual(got.code, 1, line: line)
@@ -561,7 +562,7 @@ final class PostTests: XCTestCase {
 
     func testARoleIsJoinedAndShown() throws {
         try rolesOnly()
-        XCTAssertEqual(ok("--as", "movies/tess", "join", "test", cwd: dir), "movies/tess holds the role test\n")
+        XCTAssert(ok("--as", "movies/tess", "join", "test", cwd: dir).hasPrefix("movies/tess holds the role test\n"))
         ok("--as", "movies/cody", "join", "code", cwd: dir)
         ok("--as", "movies/tess", "join", "review", cwd: dir)          // a second join replaces the first
         let who = ok("--project", "movies", "who")
@@ -720,5 +721,152 @@ final class PostTests: XCTestCase {
         XCTAssertEqual(try count(db, "select count(*) from marks"), 0)
         XCTAssertEqual((try state(db, 0, "")["commits"] as! [J]).count, 0)
         db.close()
+    }
+
+    // ---- the planner
+
+    private func planRepo(_ limits: String, protected: String = "[]") throws -> String {
+        let repo = dir + "/plan"
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        git(["-C", repo, "init", "-q", "-b", "main"])
+        _ = write("plan/post-roles.json", """
+            {"required": ["test"], "limits": \(limits), "protected": \(protected), "rules": ["never push"],
+             "roles": {"plan": {"write": []}, "code": {"write": ["Sources/**"]}, "test": {"write": ["Tests/**"]}, "review": {"write": []}}}
+            """)
+        for (name, role) in [("pat", "plan"), ("cody", "code"), ("cora", "code"), ("tess", "test"), ("rhea", "review")] { ok("--as", "movies/" + name, "join", role, cwd: repo) }
+        return repo
+    }
+
+    func testATaskGoesFromThePlannerToDone() throws {
+        try plannerOnly()
+        let repo = try planRepo(#"{"freeDiskGB": 60, "sessions": 2, "builds": 1}"#)
+        setenv("POST_FREE_GB", "100", 1); defer { unsetenv("POST_FREE_GB") }
+        fails("--as", "movies/cody", "task", "tess", "write tests", cwd: repo, saying: "holds the role plan")
+        fails("--as", "movies/pat", "task", "pat", "do it", cwd: repo, saying: "goes to another session")
+        fails("--as", "movies/pat", "task", "cody", "the player", cwd: repo, saying: "names the files it may touch")
+        ok("--as", "movies/stray", "inbox")
+        fails("--as", "movies/pat", "task", "stray", "the player", cwd: repo, saying: "holds no role yet")
+        XCTAssertEqual(ok("--as", "movies/pat", "task", "cody", "the player", "make it start", "--files", "Sources/Player/**", "--disk", "5", "--build", cwd: repo), "sent task #1 to cody\n")
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("#1 cody (code)  sent  the player"))
+        let body = ok("--as", "movies/cody", "get", "1")
+        XCTAssert(body.contains("make it start"), body)
+        XCTAssert(body.contains("files you may change: Sources/Player/**"), body)
+        XCTAssert(body.contains("disk budget: 5 GB"), body)
+        XCTAssert(body.contains("rule: never push"), body)
+        XCTAssert(body.contains("-k ready -c COMMIT -t 1"), body)
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("taken"))
+        let sha = "1f1a3c21aa"
+        fails("--as", "movies/cora", "send", "tess", "READY", "-k", "ready", "-c", sha, "-t", "1", cwd: dir, saying: "task #1 is cody's")
+        fails("--as", "movies/cody", "send", "tess", "note", "-t", "1", cwd: dir, saying: "goes with -k ready")
+        ok("--as", "movies/cody", "send", "tess", "READY", "-k", "ready", "-c", sha, "-t", "1", cwd: dir)
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("1f1a3c21aa waits on test"))
+        ok("--as", "movies/tess", "send", "cody", "FAIL", "-k", "result", "-c", sha, "-o", "fail", cwd: dir)
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("failed for test; waits on cody"))
+        fails("--as", "movies/pat", "done", "1", cwd: repo, saying: "has not passed: test failed")
+        ok("--as", "movies/tess", "send", "cody", "PASS", "-k", "result", "-c", sha, "-o", "pass", cwd: dir)
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("passed; waits on cody to clean up"))
+        fails("--as", "movies/pat", "done", "1", cwd: repo, saying: "has not said it cleaned up")
+        fails("--as", "movies/tess", "done", "1", "--freed", "2", cwd: repo, saying: "closed by pat")
+        fails("--as", "movies/cody", "done", "1", cwd: repo, saying: "how much room")
+        ok("--as", "movies/cody", "done", "1", "--freed", "4.5", cwd: repo)
+        XCTAssert(ok("--as", "movies/pat", "inbox").contains("cleaned up after #1: freed 4.5 GB"))
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("waits on pat to close it"))
+        XCTAssertEqual(ok("--as", "movies/pat", "done", "1", cwd: repo), "task #1 is done\n")
+        let plan = ok("--as", "movies/pat", "plan", cwd: repo)
+        XCTAssert(plan.contains("no task is in flight"), plan)
+        XCTAssert(plan.contains("1 done, 0 dropped; freed 4.5 GB in all"), plan)
+        fails("--as", "movies/pat", "done", "1", cwd: repo, saying: "done already")
+        let db = try connect()
+        XCTAssertEqual((try state(db, 0, "movies")["plan"] as! [J]).count, 0)
+        db.close()
+    }
+
+    func testThePlannerKeepsTheLimits() throws {
+        try plannerOnly()
+        let repo = try planRepo(#"{"freeDiskGB": 60, "sessions": 2, "builds": 1}"#)
+        setenv("POST_FREE_GB", "50", 1); defer { unsetenv("POST_FREE_GB") }
+        fails("--as", "movies/pat", "task", "cody", "a", "--files", "Sources/A/**", cwd: repo, saying: "50 GB free, under the floor of 60 GB")
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("a new task may not start: the disk is under its floor"))
+        setenv("POST_FREE_GB", "64", 1)
+        fails("--as", "movies/pat", "task", "cody", "a", "--files", "Sources/A/**", "--disk", "5", cwd: repo, saying: "would take it under the floor")
+        ok("--as", "movies/pat", "task", "cody", "a", "--files", "Sources/A/**", "--disk", "2", "--build", "--device", "pixel3", cwd: repo)
+        fails("--as", "movies/pat", "task", "cody", "more", "--files", "Sources/B/**", cwd: repo, saying: "cody still has task #1")
+        fails("--as", "movies/pat", "task", "cora", "b", "--files", "Sources/**", cwd: repo, saying: "two tasks never change the same files at once")
+        fails("--as", "movies/pat", "task", "cora", "b", "--files", "Sources/A/x.swift", cwd: repo, saying: "is in the files of task #1")
+        fails("--as", "movies/pat", "task", "cora", "b", "--files", "Sources/B/**", "--build", cwd: repo, saying: "tasks that build are in flight")
+        fails("--as", "movies/pat", "task", "tess", "t", "--files", "Tests/**", "--device", "pixel3", cwd: repo, saying: "the device pixel3 is in use by task #1")
+        ok("--as", "movies/pat", "task", "cora", "b", "--files", "Sources/B/**", cwd: repo)
+        fails("--as", "movies/pat", "task", "rhea", "read it", cwd: repo, saying: "2 sessions have a task, and the limit is 2")
+        XCTAssert(ok("--as", "movies/pat", "plan", cwd: repo).contains("2 of 2 sessions with a task; 1 of 1 builds"))
+        XCTAssertEqual(ok("--as", "movies/pat", "done", "2", "--drop", cwd: repo), "task #2 is dropped\n")
+        ok("--as", "movies/pat", "task", "rhea", "read it", cwd: repo)            // a role that changes nothing needs no files
+        // A task in flight outlives the cleanup, however old its message is.
+        var db = try connect()
+        try db.run("update msgs set read = 5")
+        db.close()
+        ok("gc", "--days", "1")
+        db = try connect()
+        XCTAssertEqual(try count(db, "select count(*) from tasks"), 2)
+        XCTAssertEqual((try state(db, 0, "movies")["plan"] as! [J]).map { $0["to"] as? String }, ["cody", "rhea"])
+        db.close()
+        // No board there: the task is sent all the same.
+        setenv("POST_BOARD", "http://127.0.0.1:\(freePort())", 1); defer { unsetenv("POST_BOARD") }
+        ok("--as", "movies/pat", "done", "1", "--drop", cwd: repo)
+        let sent = ok("--as", "movies/pat", "task", "cody", "c", "--files", "Sources/C/**", "--board", "MOV", cwd: repo)
+        XCTAssert(sent.contains("sent task #") && sent.contains("the board did not take it"), sent)
+    }
+
+    func testAProtectedBranchTakesOnlyACommitThatPassed() throws {
+        try rolesOnly()
+        let repo = try planRepo("{}", protected: #"["main"]"#)
+        let g = ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=.git/hooks"]
+        func gitAs(_ id: String?, _ argv: [String], input: String? = nil) -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            p.arguments = ["git"] + g + argv
+            var env = ProcessInfo.processInfo.environment
+            env["POST_ID"] = id
+            p.environment = env
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try! p.run(); p.waitUntilExit()
+            return p.terminationStatus
+        }
+        func head(_ name: String) -> String {
+            let (p, out, _) = start("/usr/bin/env", ["git", "-C", repo, "rev-parse", name])
+            let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            p.waitUntilExit()
+            return text
+        }
+        try FileManager.default.createDirectory(atPath: repo + "/Sources", withIntermediateDirectories: true)
+        _ = write("plan/Sources/a.swift", "let a = 1\n")
+        XCTAssertEqual(gitAs(nil, ["add", "."]), 0)
+        XCTAssertEqual(gitAs(nil, ["commit", "-q", "-m", "first"]), 0)
+        let hooks = ok("roles", "--hook", cwd: repo)
+        for name in ["pre-commit", "pre-merge-commit", "pre-push", "reference-transaction"] { XCTAssert(hooks.contains("hooks/" + name), hooks) }
+        guard Self.program.hasSuffix("/post") else { return }
+        // On the protected branch a session does not commit; a person does.
+        _ = write("plan/Sources/a.swift", "let a = 2\n")
+        XCTAssertEqual(gitAs(nil, ["add", "."]), 0)
+        XCTAssertNotEqual(gitAs("movies/cody", ["commit", "-q", "-m", "on main"]), 0)
+        var got = runPost(["--as", "movies/cody", "check-commit"], cwd: repo)
+        XCTAssert(got.err.contains("the branch main is protected"), got.err)
+        // On a branch of its own it does, and main moves there only when the commit has passed.
+        XCTAssertEqual(gitAs("movies/cody", ["checkout", "-q", "-b", "work"]), 0)
+        XCTAssertEqual(gitAs("movies/cody", ["commit", "-q", "-m", "on work"]), 0)
+        let sha = head("work"), first = head("main")
+        XCTAssertNotEqual(gitAs("movies/cody", ["branch", "-f", "main", "work"]), 0, "not passed yet")
+        XCTAssertEqual(head("main"), first)
+        ok("--as", "movies/cody", "send", "tess", "READY", "-k", "ready", "-c", sha, cwd: repo)
+        ok("--as", "movies/tess", "send", "cody", "FAIL", "-k", "result", "-c", sha, "-o", "fail", cwd: repo)
+        XCTAssertNotEqual(gitAs("movies/pat", ["branch", "-f", "main", "work"]), 0, "failed")
+        got = runPost(["--as", "movies/pat", "check-branch", "pre-push", "origin", "url"], cwd: repo)
+        XCTAssertEqual(got.code, 0, "nothing is pushed: nothing to refuse")
+        ok("--as", "movies/tess", "send", "cody", "PASS", "-k", "result", "-c", sha, "-o", "pass", cwd: repo)
+        XCTAssertNotEqual(gitAs("movies/pat", ["branch", "-D", "main"]), 0, "nor is it deleted")
+        XCTAssertEqual(gitAs("movies/pat", ["branch", "-f", "main", "work"]), 0, "passed")
+        XCTAssertEqual(head("main"), sha)
+        XCTAssertEqual(gitAs("movies/cody", ["branch", "-f", "side", first]), 0, "another branch is nobody's business")
+        XCTAssertEqual(gitAs(nil, ["branch", "-f", "main", first]), 0, "a person is not asked")
+        fails("check-branch", "post-commit", "--role", "code", cwd: repo, saying: "asked by a git hook")
     }
 }

@@ -20,7 +20,7 @@ import sys
 import time
 import zlib
 
-KINDS = ["note", "quick", "deep", "reply", "done", "task", "ready", "result", "change-request"]     # the last four are sent by the Swift program only (roles)
+KINDS = ["note", "quick", "deep", "reply", "done", "task", "ready", "result", "change-request"]     # the last four belong to roles: post_roles.py
 HASH_BYTES = 12
 DICT_MAX = 32768
 FTS_BODY_MAX = 8192
@@ -46,6 +46,10 @@ create table if not exists msgs(id integer primary key autoincrement, ts integer
 create index if not exists unread on msgs(dst) where read = 0;
 create index if not exists by_body on msgs(h) where h is not null;
 create virtual table if not exists words using fts5(subj, body, content='', contentless_delete=1, detail=none);
+create table if not exists roles(agent integer primary key, role text not null);
+create table if not exists marks(msg integer primary key, sha text not null, role text not null, outcome text not null);
+create table if not exists tasks(msg integer primary key, state text not null default 'open', files text not null default '', disk real not null default 0,
+    device text not null default '', build integer not null default 0, sha text not null default '', freed real, ended integer, board text not null default '');
 """
 
 
@@ -349,7 +353,14 @@ def cmd_send(db, a):
     kind = a.kind or ("reply" if a.re else "note")
     if a.re and db.execute("select 1 from msgs where id = ?", (a.re,)).fetchone() is None:
         raise Fail("there is no message #%d to answer" % a.re)
-    mid = send(db, src, dst, kind, a.subject, body, a.re)
+    import post_roles
+    if a.task is not None:
+        raise Fail("-t TASK is the planner's, which is in the Swift program only")
+    mark = post_roles.mark_for(db, src, kind, a.commit, a.outcome, a.role)
+    with writing(db):
+        mid = send(db, src, dst, kind, a.subject, body, a.re)
+        if mark:
+            db.execute("insert into marks(msg, sha, role, outcome) values (?, ?, ?, ?)", (mid,) + mark)
     print("sent #%d to %s" % (mid, full(*db.execute("select project, branch, name from agents where id = ?", (dst,)).fetchone(), a.home[0])))
 
 
@@ -450,9 +461,10 @@ def cmd_find(db, a):
 def cmd_who(db, a):
     now, home = time.time(), home_of(a)[0]
     scope, args = ("", []) if a.all or home == GENERAL else ("where a.project in (?, ?) ", [home, GENERAL])
-    for project, branch, name, seen, unread in db.execute("""select a.project, a.branch, a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0)
+    for project, branch, name, seen, unread, role in db.execute("""select a.project, a.branch, a.name, a.seen, (select count(*) from msgs where dst = a.id and read = 0),
+                                                                     (select role from roles where agent = a.id)
                                                               from agents a %sorder by a.project != ?, a.project, a.seen desc""" % scope, args + [home]):
-        print("%s  seen %s ago  %d unread" % (full(project, branch, name, home), age(seen, now), unread))
+        print("%s  seen %s ago  %d unread%s" % (full(project, branch, name, home), age(seen, now), unread, "  role " + role if role else ""))
 
 
 def cmd_here(db, a):
@@ -575,10 +587,12 @@ def cmd_gc(db, a):
     cut = int(time.time()) - a.days * 86400
     db.execute("begin immediate")
     # A message opened before times were kept says 1: for that one, when it was sent counts.
-    aged = "(read > 1 and read < ?) or (read = 1 and ts < ?)"
+    aged = "((read > 1 and read < ?) or (read = 1 and ts < ?)) and id not in (select msg from tasks where state in ('open', 'cleaned'))"     # a task in flight is kept
     old = [r[0] for r in db.execute("select id from msgs where " + aged, (cut, cut))]
     for mid in old:
         db.execute("delete from words where rowid = ?", (mid,))
+        db.execute("delete from marks where msg = ?", (mid,))
+        db.execute("delete from tasks where msg = ?", (mid,))
     db.execute("delete from msgs where " + aged, (cut, cut))
     gone = 0
     if a.blobs:
@@ -620,6 +634,10 @@ def parser():
     c.add_argument("-k", "--kind", choices=KINDS)
     c.add_argument("-r", "--re", type=int, metavar="ID", help="the message this answers")
     c.add_argument("--new", action="store_true", help="make the receiver's inbox if there is none yet")
+    c.add_argument("-c", "--commit", help="with -k ready or -k result: the commit it is about")
+    c.add_argument("-o", "--outcome", help="with -k result: pass, fail or info")
+    c.add_argument("--role", help="from the owner's inbox: the role this result stands for")
+    c.add_argument("-t", "--task", help="the planner's task a ready belongs to (Swift program only)")
     c.set_defaults(run=cmd_send)
 
     c = s.add_parser("inbox", help="one line for each new message")
@@ -656,6 +674,36 @@ def parser():
     c.add_argument("-a", "--all", action="store_true", help="of every project")
     c.set_defaults(run=cmd_who)
 
+    def roles(name):
+        import post_roles
+        return getattr(post_roles, name)
+    c = s.add_parser("join", help="your inbox holds that role (code, test, review, ...) from now on")
+    c.add_argument("role")
+    c.add_argument("--roles", help="the roles file, if not post-roles.json at the top of the repository")
+    c.set_defaults(run=lambda db, a: roles("cmd_join")(db, a, me(db, a)))
+
+    c = s.add_parser("status", help="where each required role stands on a commit; ends with 1 until all have passed")
+    c.add_argument("commit", nargs="?")
+    c.add_argument("--roles")
+    c.set_defaults(run=lambda db, a: roles("cmd_status")(db, a))
+
+    c = s.add_parser("roles", help="the project's roles file; --init writes one, --hook makes git check each commit")
+    c.add_argument("--init", action="store_true")
+    c.add_argument("--hook", action="store_true")
+    c.add_argument("--roles")
+    c.set_defaults(run=lambda db, a: roles("cmd_roles")(db, a))
+
+    c = s.add_parser("check-commit", help="what that hook runs: refuses files outside the committing session's role")
+    c.add_argument("--roles")
+    c.add_argument("--role")
+    c.set_defaults(run=lambda db, a: roles("cmd_check_commit")(db, a))
+
+    c = s.add_parser("check-branch", help="what the branch hooks run: a session moves a protected branch only to a commit that passed")
+    c.add_argument("words", nargs="*")
+    c.add_argument("--roles")
+    c.add_argument("--role")
+    c.set_defaults(run=lambda db, a: roles("cmd_check_branch")(db, a))
+
     c = s.add_parser("here", help="the project and branch of the folder you are in")
     c.set_defaults(run=cmd_here)
 
@@ -681,7 +729,7 @@ def parser():
     return p
 
 
-TAKES_A_VALUE = {"--as", "--project", "--branch", "-f", "--file", "-k", "--kind", "-r", "--re", "-l", "--lines", "-n", "--timeout", "--every", "--days", "--port"}
+TAKES_A_VALUE = {"--as", "--project", "--branch", "-f", "--file", "-k", "--kind", "-r", "--re", "-l", "--lines", "-n", "--timeout", "--every", "--days", "--port", "-c", "--commit", "-o", "--outcome", "--role", "--roles", "-t", "--task"}
 
 
 def options_first(argv):
@@ -709,7 +757,7 @@ def main(argv=None):
     try:
         a.home = home_of(a)
         db = connect()
-        a.run(db, a)
+        return a.run(db, a) or 0
     except Fail as e:
         sys.stderr.write("post: %s\n" % e)
         return 1

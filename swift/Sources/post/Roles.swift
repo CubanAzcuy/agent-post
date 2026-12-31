@@ -21,6 +21,8 @@ struct RolesFile {
     var path: String?
     var required = ["test", "review"]
     var limits: [(name: String, value: Double)] = []
+    var protected: [String] = []                // branches a session may move only to a commit every required role has passed
+    var rules: [String] = []                    // the owner's standing rules, carried into every task
     var roles: [String: [String]] = [:]         // the paths a role may change; no entry at all: the file does not know the role
 }
 
@@ -43,6 +45,10 @@ func rolesFile(_ named: String?) throws -> RolesFile {
     guard let data = FileManager.default.contents(atPath: path), let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw Fail("the roles file is not a JSON object: " + path) }
     var f = RolesFile(path: path)
     if let r = j["required"] { guard let list = r as? [String] else { throw Fail("\"required\" is a list of role names: " + path) }; f.required = list }
+    for key in ["protected", "rules"] where j[key] != nil {
+        guard let list = j[key] as? [String] else { throw Fail("\"\(key)\" is a list of texts: " + path) }
+        if key == "protected" { f.protected = list } else { f.rules = list }
+    }
     for (k, v) in (j["limits"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) { if let n = v as? NSNumber { f.limits.append((k, n.doubleValue)) } }
     for (name, v) in j["roles"] as? [String: Any] ?? [:] {
         guard whole(namePattern, name) != nil, let write = (v as? [String: Any])?["write"] as? [String] else { throw Fail("each role is NAME: {\"write\": [PATHS]}: \(quoted(name)) in " + path) }
@@ -189,6 +195,8 @@ let starter = """
 {
   "required": ["test", "review"],
   "limits": { "freeDiskGB": 60, "sessions": 4, "builds": 1 },
+  "protected": [],
+  "rules": [],
   "roles": {
     "plan":        { "write": [] },
     "code":        { "write": ["Sources/**"] },
@@ -214,14 +222,28 @@ func rolesCommand(_ db: Db, _ a: Asked) throws {
         if top.isEmpty { throw Fail("this folder is in no git repository") }
         // The repository's own hooks folder, also when git is told to take its hooks from another one (core.hooksPath).
         let hooks = gitWord("rev-parse", "--path-format=absolute", "--git-common-dir") + "/hooks"
-        let path = hooks + "/pre-commit"
-        if FileManager.default.fileExists(atPath: path) { throw Fail("there is a pre-commit hook already; add this line to it yourself: \(launcher()) check-commit || exit 1    (\(path))") }
         try? FileManager.default.createDirectory(atPath: hooks, withIntermediateDirectories: true)
-        try Data("#!/bin/sh\n# Refuses a commit with files outside the committing session's role (\(rolesFileName)). Put there by `post roles --hook`.\nexec \"\(launcher())\" check-commit\n".utf8).write(to: URL(fileURLWithPath: path))
-        chmod(path, 0o755)
-        say("wrote \(path)")
+        // The branch hooks first, when the roles file protects a branch; pre-commit last, since an older one there ends the command.
+        var wanted: [(name: String, line: String, why: String)] = []
+        if !(try rolesFile(a.options["roles"])).protected.isEmpty {
+            for name in ["pre-merge-commit", "pre-push", "reference-transaction"] { wanted.append((name, "check-branch \(name) \"$@\"", "Refuses a session that moves a protected branch to a commit the required roles have not passed")) }
+        }
+        wanted.append(("pre-commit", "check-commit", "Refuses a commit with files outside the committing session's role"))
+        for w in wanted {
+            let path = hooks + "/" + w.name
+            if let there = FileManager.default.contents(atPath: path) {
+                if String(decoding: there, as: UTF8.self).contains(" " + w.line.split(separator: " ")[0]) && w.name != "pre-commit" { say("\(path) is there already"); continue }
+                let text = "there is a \(w.name) hook already; add this line to it yourself: \(launcher()) \(w.line) || exit 1    (\(path))"
+                if w.name == "pre-commit" { throw Fail(text) }
+                say("note: " + text)
+                continue
+            }
+            try Data("#!/bin/sh\n# \(w.why) (\(rolesFileName)). Put there by `post roles --hook`.\nexec \"\(launcher())\" \(w.line)\n".utf8).write(to: URL(fileURLWithPath: path))
+            chmod(path, 0o755)
+            say("wrote \(path)")
+        }
         let elsewhere = gitWord("config", "--get", "core.hooksPath")
-        if !elsewhere.isEmpty { say("note: git takes its hooks from \(elsewhere) here, so this one runs only if the pre-commit there calls the repository's own") }
+        if !elsewhere.isEmpty { say("note: git takes its hooks from \(elsewhere) here, so each of these runs only if the hook of the same name there calls the repository's own") }
         return
     }
     let file = try rolesFile(a.options["roles"])
@@ -252,6 +274,7 @@ func checkCommit(_ db: Db, _ a: Asked) throws -> Bool {
     guard file.path != nil, !file.roles.isEmpty else { return true }
     var role = a.options["role"] ?? ProcessInfo.processInfo.environment["POST_ROLE"]
     if role == nil, let name = a.home.name, let id = try findAgent(db, a.home.project, a.home.branch, name) { role = try roleOf(db, id) }
+    if !(try checkBranch(db, a, hook: "pre-commit")) { return false }
     guard let role, !role.isEmpty else { return true }         // a person, or a session with no role: not this check's business
     guard let write = file.roles[role] else { throw Fail("\(rolesFileName) has no role called \(role)") }
     let staged = runGit(["diff", "--cached", "--name-only", "-z"])
@@ -273,5 +296,48 @@ func commitsFor(_ db: Db, _ project: String) throws -> [[String: Any]] {
         return ["sha": row[0].text, "msg": row[1].int, "at": ready?[4].int ?? 0,
                 "from": ready.map { full($0[5].text, $0[6].text, $0[7].text, project.isEmpty ? general : project) } ?? "",
                 "roles": roles.map { ["role": $0.0, "state": $0.1.word, "detail": $0.1.detail] }]
+    }
+}
+
+/// The hooks' other question: may this session move a protected branch there? A person, with no name set, is not asked.
+/// A protected branch takes only a commit that every required role has passed, so a session never commits or merges on it:
+/// it works on a branch of its own, and the protected one is moved forward to the commit that passed.
+func checkBranch(_ db: Db, _ a: Asked, hook given: String? = nil) throws -> Bool {
+    let file = try rolesFile(a.options["roles"])
+    guard file.path != nil, !file.protected.isEmpty else { return true }
+    let env = ProcessInfo.processInfo.environment
+    guard a.home.name != nil || !(a.options["role"] ?? env["POST_ROLE"] ?? "").isEmpty else { return true }
+    let hook = given ?? a.words.first ?? "pre-commit"
+    let project = a.home.project == general ? nil : a.home.project
+    func refuse(_ branch: String, _ why: String) -> Bool {
+        complain("post: the branch \(branch) is protected (\(file.path!)): " + why)
+        complain("post: work on a branch of your own, send the commit as ready, and move \(branch) to it when `post status` says every required role has passed.")
+        return false
+    }
+    func passed(_ sha: String) throws -> String? {
+        let s = try passedFor(db, sha, file.required, project)
+        return s.passed ? nil : "the commit \(sha.prefix(10)) has not passed: " + (s.failed.map { $0 + " failed" } + s.open.map { $0 + " waiting" }).joined(separator: ", ")
+    }
+    func lines() -> [[String]] { String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").map { $0.split(separator: " ").map(String.init) } }
+    func gone(_ sha: String) -> Bool { sha.allSatisfy { $0 == "0" } }
+    switch hook {
+    case "pre-commit", "pre-merge-commit":
+        let branch = gitWord("branch", "--show-current")
+        return file.protected.contains(branch) ? refuse(branch, "a session does not commit or merge on it") : true
+    case "pre-push":                                    // LOCAL-REF LOCAL-SHA REMOTE-REF REMOTE-SHA
+        for l in lines() where l.count == 4 && l[2].hasPrefix("refs/heads/") && file.protected.contains(String(l[2].dropFirst(11))) {
+            if gone(l[1]) { return refuse(String(l[2].dropFirst(11)), "a session does not delete it") }
+            if let why = try passed(l[1]) { return refuse(String(l[2].dropFirst(11)), why) }
+        }
+        return true
+    case "reference-transaction":                       // OLD NEW REF, asked while the change can still be refused
+        guard a.words.count > 1, a.words[1] == "prepared" else { return true }
+        for l in lines() where l.count == 3 && l[2].hasPrefix("refs/heads/") && file.protected.contains(String(l[2].dropFirst(11))) && (l[0] != l[1] || gone(l[1])) {
+            if gone(l[1]) { return refuse(String(l[2].dropFirst(11)), "a session does not delete it") }
+            if let why = try passed(l[1]) { return refuse(String(l[2].dropFirst(11)), why) }
+        }
+        return true
+    default:
+        throw Fail("check-branch is asked by a git hook: pre-commit, pre-merge-commit, pre-push or reference-transaction")
     }
 }

@@ -73,7 +73,12 @@
   .project { border: 1px solid var(--line); background: var(--panel); color: inherit; font: inherit; border-radius: 16px; padding: 4px 12px; cursor: pointer; }
   .project[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .project .count { margin-left: 6px; }
-  #commits { padding: 0 24px 14px; overflow-x: auto; }
+#plan { padding: 0 24px 14px; overflow-x: auto; }
+  #plan h2 { margin: 0 0 6px; }
+  #plan table { border-collapse: collapse; font-size: 13px; }
+  #plan th, #plan td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  #plan th { color: var(--soft); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+    #commits { padding: 0 24px 14px; overflow-x: auto; }
   #commits h2 { margin: 0 0 6px; }
   #commits table { border-collapse: collapse; font-size: 13px; }
   #commits th, #commits td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -89,6 +94,7 @@
 <div id="alarm" hidden></div>
 <section id="you" hidden><h2 id="youtitle"></h2><div id="yourows"></div></section>
 <nav id="projects" aria-label="Projects"></nav>
+<section id="plan" hidden><h2>Tasks in flight</h2><table><thead><tr><th>Task</th><th>For</th><th>State</th><th>Waits on</th><th>Sent</th></tr></thead><tbody></tbody></table></section>
 <section id="commits" hidden><h2>Commits and their roles</h2><table><thead></thead><tbody></tbody></table></section>
 <div id="key">
   <span><span class="state good">Answered</span> a reply was sent</span>
@@ -274,6 +280,18 @@ function rows(s) {
   for (const group of threads(below)) group.forEach((m, i) => box.append(oneRow(m, s, i > 0)));
 }
 
+// The planner's tasks that are not closed yet, each with what it waits on.
+function plan(list) {
+  const box = document.getElementById("plan"); box.hidden = !list.length; if (!list.length) return;
+  const looks = { passed: "good", cleaned: "good", failed: "bad", ready: "wait", sent: "wait", taken: "plain" };
+  box.querySelector("tbody").replaceChildren(...list.map(t => {
+    const tr = el("tr"), state = el("td");
+    state.append(el("span", "state " + (looks[t.state] || "plain"), t.state[0].toUpperCase() + t.state.slice(1)));
+    tr.append(el("td", "", "#" + t.id + " " + t.subject), el("td", "who", t.to + (t.role ? " (" + t.role + ")" : "")), state, el("td", "meta", t.detail), el("td", "meta", clock(t.at)));
+    return tr;
+  }));
+}
+
 // One row for each commit sent as ready, one column for each role: what is waiting on whom.
 function commits(list) {
   const box = document.getElementById("commits"); box.hidden = !list.length; if (!list.length) return;
@@ -300,9 +318,9 @@ async function load() {
     // ?inbox=NAME opens the page on that inbox.
     if (wanted) { const a = s.agents.find(x => x.name === wanted); wanted = ""; if (a) { who = a.id; whoName = a.name; return load(); } }
     // Times are shown to the minute, so a new minute is a change too.
-    const now = JSON.stringify([who, project, [...open], s.stats, s.projects, s.agents.map(a => [a.id, a.name, a.unread, a.total, Math.floor(a.seen / 60)]), s.messages.map(m => [m.id, m.read]), [...bodies.keys()], s.tasks, s.commits || [], Math.floor(s.now / 60)]);
+    const now = JSON.stringify([who, project, [...open], s.stats, s.projects, s.agents.map(a => [a.id, a.name, a.unread, a.total, Math.floor(a.seen / 60)]), s.messages.map(m => [m.id, m.read]), [...bodies.keys()], s.tasks, s.commits || [], s.plan || [], Math.floor(s.now / 60)]);
     // Not while an answer is being written: drawing again would take the cursor away.
-    if (now !== shown && !(shown && document.activeElement && document.activeElement.tagName === "TEXTAREA")) { shown = now; numbers(s.stats); projects(s.projects); agents(s.agents); commits(s.commits || []); rows(s); }
+    if (now !== shown && !(shown && document.activeElement && document.activeElement.tagName === "TEXTAREA")) { shown = now; numbers(s.stats); projects(s.projects); agents(s.agents); commits(s.commits || []); plan(s.plan || []); rows(s); }
     document.getElementById("live").textContent = "live, checked " + new Date().toLocaleTimeString();
   } catch (e) { document.getElementById("live").textContent = "not reachable: is `post serve` still running?"; }
 }

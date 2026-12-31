@@ -19,6 +19,8 @@ create index if not exists by_body on msgs(h) where h is not null;
 create virtual table if not exists words using fts5(subj, body, content='', contentless_delete=1, detail=none);
 create table if not exists roles(agent integer primary key, role text not null);
 create table if not exists marks(msg integer primary key, sha text not null, role text not null, outcome text not null);
+create table if not exists tasks(msg integer primary key, state text not null default 'open', files text not null default '', disk real not null default 0,
+    device text not null default '', build integer not null default 0, sha text not null default '', freed real, ended integer, board text not null default '');
 """
 
 func now() -> Int { Int(Date().timeIntervalSince1970) }

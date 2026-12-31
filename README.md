@@ -68,6 +68,38 @@ post roles --init                                                    # writes po
 post roles --hook                                                    # git then refuses a commit outside the committing session's role
 ```
 
+### The planner
+
+One session holds the role `plan`. It hands out tasks and keeps the project's limits, which are in `post-roles.json` under `limits`.
+
+```
+post --as movies/pat join plan
+post task cody "the player starts" "what to do" --files 'Sources/Player/**' --disk 5 --build --device pixel3 --board MOV
+post send test "READY 1f1a3c21" -k ready -c 1f1a3c21 -t 14           # the code session: this commit is the work of task 14
+post done 14 --freed 4.5                                             # the task's session, after deleting its build folders
+post done 14                                                         # the planner: closes it (--drop gives it up)
+post plan                                                            # the limits now, and every task with what it waits on
+```
+
+- **A task is refused while a limit says no:**
+  - the disk is under `freeDiskGB`, or this task's `--disk` would take it under;
+  - `sessions` sessions already have a task, or this session still has one;
+  - `builds` tasks with `--build` are in flight;
+  - another task has the same `--device`, or files that overlap its `--files`.
+- **A task to a role that may change files** must name its files.
+- **The body gets a footer**: the files, the disk budget, the device, the project's `rules`, and the two commands the session answers with.
+- **Closing is refused** until the task's commit has passed every required role and its session has said it cleaned up.
+- **`--board RUN`** also puts the task on the agent board. It is claimed there when its session reads it, and follows the task to done. With no board running the task is sent all the same.
+- **The page** shows the tasks in flight in a table of its own.
+
+### A protected branch
+
+List branches under `"protected"` in `post-roles.json` and run `post roles --hook` again. A session then cannot commit or merge on such a branch, and cannot move, push or delete it unless every required role has passed the commit it would point at. In practice the session works on a branch of its own, and the protected one is moved forward to the commit that passed.
+
+Two limits. A person (no `POST_ID`) is never asked. And every session runs as you on this machine, so this stops mistakes and shortcuts, not a session that sets out to get round it: for that the same rule has to be set at the hosted repository.
+
+The Python fall-back has the roles, the commit check and the branch check. The planner is in the Swift program only.
+
 ## Seeing it
 
 ```

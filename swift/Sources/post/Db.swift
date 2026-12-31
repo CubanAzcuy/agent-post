@@ -5,8 +5,9 @@ import CSQLite
 struct Fail: Error { let text: String; init(_ text: String) { self.text = text } }
 
 enum Val: Equatable {
-    case null, int(Int64), text(String), blob([UInt8])
-    var int: Int { if case .int(let i) = self { return Int(i) }; return 0 }
+    case null, int(Int64), real(Double), text(String), blob([UInt8])
+    var int: Int { if case .int(let i) = self { return Int(i) }; if case .real(let d) = self { return Int(d) }; return 0 }
+    var real: Double { if case .real(let d) = self { return d }; if case .int(let i) = self { return Double(i) }; return 0 }
     var text: String { if case .text(let s) = self { return s }; return "" }
     var blob: [UInt8]? { if case .blob(let b) = self { return b }; return nil }
     var isNull: Bool { self == .null }
@@ -49,6 +50,7 @@ final class Db {
             switch a {
             case .null: sqlite3_bind_null(st, n)
             case .int(let v): sqlite3_bind_int64(st, n, v)
+            case .real(let v): sqlite3_bind_double(st, n, v)
             case .text(let s): sqlite3_bind_text(st, n, s, -1, transient)
             case .blob(let b): if b.isEmpty { sqlite3_bind_zeroblob(st, n, 0) } else { sqlite3_bind_blob(st, n, b, Int32(b.count), transient) }
             }
@@ -62,7 +64,7 @@ final class Db {
             for c in 0..<sqlite3_column_count(st) {
                 switch sqlite3_column_type(st, c) {
                 case SQLITE_INTEGER: row.append(.int(sqlite3_column_int64(st, c)))
-                case SQLITE_FLOAT: row.append(.int(Int64(sqlite3_column_double(st, c))))
+                case SQLITE_FLOAT: row.append(.real(sqlite3_column_double(st, c)))
                 case SQLITE_TEXT: row.append(.text(String(cString: sqlite3_column_text(st, c))))
                 case SQLITE_BLOB:
                     let n = Int(sqlite3_column_bytes(st, c))

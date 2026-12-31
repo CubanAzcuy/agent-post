@@ -1,0 +1,14 @@
+{
+  "required": ["test", "review"],
+  "limits": { "freeDiskGB": 40, "sessions": 4, "builds": 1 },
+  "protected": [],
+  "rules": ["Run no command against the real mail file while testing: set POST_DB to a scratch file first.", "Commit only when the owner asks. Never push."],
+  "roles": {
+    "plan":      { "write": [] },
+    "code":      { "write": ["swift/Sources/**", "swift/Package.swift", "swift/build.sh", "post", "post.py", "post_roles.py", "view.py", "view.html"] },
+    "test":      { "write": ["swift/Tests/**"] },
+    "docs":      { "write": ["*.md", "roles/**"] },
+    "review":    { "write": [] },
+    "challenge": { "write": [] }
+  }
+}
