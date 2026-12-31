@@ -1,6 +1,6 @@
 {
   "required": ["test", "review"],
-  "limits": { "freeDiskGB": 40, "sessions": 4, "builds": 1 },
+  "limits": { "freeDiskGB": 35, "sessions": 4, "builds": 1 },
   "protected": [],
   "rules": ["Run no command against the real mail file while testing: set POST_DB to a scratch file first.", "Commit only when the owner asks. Never push."],
   "roles": {
