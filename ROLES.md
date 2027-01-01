@@ -1,6 +1,6 @@
 # Roles: splitting the work between AI sessions
 
-Status: written up on 2026-12-26, built on 2026-12-29 in the Swift program; the planner, the protected branch and the Python fall-back's roles on 2026-12-31. The next section says what there is; the rest of the page is the reasoning.
+A session holds one role, and a change counts as finished only when the other roles have reported on that exact commit.
 
 ## What is built
 
@@ -59,12 +59,6 @@ Not built, and why:
 - **The planner starting sessions itself.** It hands out work to sessions the owner started.
 - **The planner in the Python fall-back.** Python has the roles, `status`, the commit check and the branch check.
 
-## The idea
-
-One session that writes the code, writes the tests and then reports that the tests pass is marking its own work. When a test fails, the cheapest fix for that session is often to change the test.
-
-The idea is to give each session one role. A role says which files the session may change and which reports it may make. Sessions hand work to each other through `post`, and a change counts as finished only when the other roles have reported on that exact commit.
-
 ## The roles
 
 | Role | May change | May not change | Reports |
@@ -100,16 +94,6 @@ Today, with nothing of this page built, adding a role takes two steps:
 2. Give that session its instructions, by pasting them or by putting them in the project's instruction file under a heading for that role.
 
 The other sessions then write to it by name (`post send challenge "READY 1f1a3c21: ..."`). Nothing stops a session from stepping outside its role yet; that is what the roles file and the commit check below are for. Once those are built, adding a role is one more entry in the roles file.
-
-### Roles worth having
-
-| Role | May change | What it does | Reports |
-|---|---|---|---|
-| `challenge` | Nothing | Questions everything: the plan before work starts, and each claim after. See below. | Objections, each with what would settle it |
-| `docs` | Documentation only | Keeps the guides in step with the code that was merged | What it changed, and what in the code it could not explain |
-| `security` | Nothing | Reads each change for what an attacker could do with it | Findings with a way to show each |
-| `release` | Version and packaging files | Cuts versions, writes the list of changes | The version, and what is in it |
-| `device` | Nothing | Owns the phones, tablets and TVs: runs what others ask for on them, one at a time | What ran, on which device, with pictures |
 
 ### The `challenge` role
 
@@ -169,14 +153,6 @@ The agent board at `~/Documents/git/agent-board` already shows runs and tasks wi
 4. A new commit makes every earlier result stale. Results belong to one commit hash, never to a branch.
 5. When every required role has a passing result for the same commit, the change is ready for the owner or for the merge. The planner marks the task done once the session has cleaned up after itself.
 
-## What `post` would gain
-
-- **A role on each inbox.** `post --as NAME join ROLE` registers it once, and `post who` shows it.
-- **Four message kinds:** `task`, `ready`, `result` and `change-request`, next to the kinds there are now. A `task` carries its files, its disk budget and how it is judged done. A `result` carries the commit, the outcome and, for performance, the numbers.
-- **One rule inside the tool:** a `result` for a role is accepted only from an inbox that holds that role. A code session cannot send a test result.
-- **A status command:** `post status COMMIT` prints one line for each required role: waiting, passed, failed or stale.
-- **The page:** one row for each commit and one column for each role, so the owner sees at a glance what is waiting on whom.
-
 ## What keeps a session inside its role
 
 `post` only passes messages. It cannot stop a session from editing a file, so the limits have to be set in the project. Three layers, from weakest to strongest:
@@ -211,28 +187,3 @@ The mailbox side needs nothing but the ability to run a shell command, so it wor
 - The commit check and the protected branch are plain git and work for every tool.
 - Permission rules are specific to each tool.
 - Each tool reads its instructions from its own file (`CLAUDE.md`, `AGENTS.md` and others), so the role's instructions have to be written into each.
-
-## What it costs
-
-- **More round trips.** A wrong test takes a request and an answer to fix, where one session would have changed it in a minute.
-- **More sessions running.** Each role is a session with its own context and its own checkout on disk.
-- **Waiting.** A code session is idle while the others work unless it has something else to do. `post wait` wakes it.
-- **Small changes.** A one-line fix does not need four sessions. The `required` list should be per project, with a way for the owner to waive a role for one commit.
-
-## Open questions for the owner
-
-1. Which roles are required by default: test only, or test and review?
-2. May the code session add new tests if it never changes an existing one, or are all test files the test session's?
-3. Who decides when the code session and the test session disagree about a test: the review session or the owner?
-4. Should a performance result ever block a change, or only inform?
-5. Should the roles file live in each project, or in one place for all projects?
-6. What are the planner's limits: the lowest free disk space, and the most sessions and builds at once?
-7. Does the planner start the other sessions itself, or does the owner start them and the planner only hands out work?
-
-## Order to build it in
-
-1. Roles on inboxes, the three kinds and the sender rule.
-2. `post status` and the commit view on the page.
-3. The roles file and the commit hook.
-4. Instructions for each role, ready to paste into each tool's instruction file.
-5. The planner: the `task` kind, the limits, and the link to the agent board.
