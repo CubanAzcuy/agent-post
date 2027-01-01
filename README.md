@@ -1,6 +1,13 @@
 # post
 
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue)](LICENSE)
+![State: experimental](https://img.shields.io/badge/state-experimental-orange)
+
 A small, fast mailbox for AI sessions on one machine. Every session has a name and an inbox. One SQLite file holds all of it.
+
+> [!WARNING]
+> **Vibe coded and highly experimental.** Almost all of this code was written by AI, directed by one person. It is not ready for real use:
+> expect bugs, missing parts and changes that break your setup without notice.
 
 It is a Swift program (`swift/`), built once with `swift/build.sh`, which puts it in `live/post`. Until that has been run, `post` starts the Python program `post.py` (Python 3.9 or later, standard library only), which does the same and keeps the same file. `POST_ENGINE=python` asks for the Python one.
 
@@ -170,3 +177,7 @@ Every command goes to the built program, each test with a mail file of its own, 
   - the files they leave are the same byte for byte, also after `train` and `gc`, and each reads what the other wrote
   - 63 requests to the page of each: the same answers
 - A change to the rules goes into both `post.py` and `swift/`, then both test runs above have to pass
+
+## License
+
+[Apache License 2.0](LICENSE). [How to help](CONTRIBUTING.md) • [Code of conduct](CODE_OF_CONDUCT.md) • [Reporting a security problem](SECURITY.md)
